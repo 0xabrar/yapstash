@@ -1,13 +1,25 @@
 #![cfg_attr(not(feature = "write"), allow(dead_code))]
 
+mod body;
+mod codec;
 mod filter;
 mod git;
+#[cfg(feature = "write")]
+mod index;
 mod names;
+mod reader;
 pub mod redact;
+mod words;
+#[cfg(feature = "write")]
+mod writer;
 
 pub use filter::{Filter, Pattern};
 pub use git::{Git, PullRequest};
 pub use names::{App, ChatKind, EntryKind, FinishedHow, Who};
+pub use reader::{Listing, Reader};
+pub use words::{Found, Matches, Words};
+#[cfg(feature = "write")]
+pub use writer::{Original, Save, Text, Writer};
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("only Linux is supported: finding running programs and open files needs /proc");
@@ -36,6 +48,8 @@ pub fn own_home() -> Result<PathBuf> {
         .context("there is no HOME to look for chats in")?
         .into())
 }
+
+const SCHEMA: i64 = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
