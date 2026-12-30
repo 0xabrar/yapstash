@@ -2,6 +2,7 @@ mod args;
 mod collect;
 mod cursor;
 mod history;
+mod mcp;
 mod output;
 mod parallel;
 mod read;
@@ -346,6 +347,7 @@ fn run(args: Result<Args, clap::Error>) -> Result<Value> {
     let result = match a.action {
         Action::Read(a) => read::read(&db, &a),
         Action::Search(a) => search::search(&db, a),
+        Action::Mcp => unreachable!("main serves it"),
     }?;
     if !a.json {
         output::plain(&result)?;
@@ -362,6 +364,15 @@ fn main() {
         std::process::exit(i32::from(service::serve().is_err()));
     }
     let args = Args::try_parse();
+    if let Ok(Args {
+        action: Action::Mcp,
+        home,
+        db,
+        ..
+    }) = args
+    {
+        std::process::exit(i32::from(mcp::Server { home, db }.serve().is_err()));
+    }
     unsafe {
         // SQLite counts its memory under one lock, which the threads would wait for most of
         // the time. Nothing uses the count.

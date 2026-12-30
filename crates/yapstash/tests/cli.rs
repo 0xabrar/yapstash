@@ -5,6 +5,7 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{RwLock, RwLockReadGuard},
@@ -1573,6 +1574,119 @@ fn a_search_for_words_says_how_to_rebuild_an_index_that_cannot_be_read() -> Resu
     Ok(())
 }
 
+fn mcp(lab: &Lab, lines: &[Value]) -> Result<BTreeMap<String, Value>> {
+    let mut server = {
+        let _starting = WRITING.write().unwrap_or_else(|e| e.into_inner());
+        Command::new(env!("CARGO_BIN_EXE_yapstash"))
+            .arg("--home")
+            .arg(lab.home())
+            .arg("--db")
+            .arg(lab.db())
+            .arg("mcp")
+            .env("HOME", lab.dir.path().join("nobody"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?
+    };
+    let mut input = server.stdin.take().unwrap();
+    for line in lines {
+        writeln!(input, "{line}")?;
+    }
+    drop(input);
+    let out = server.wait_with_output()?;
+    assert!(out.status.success());
+    let answers = std::str::from_utf8(&out.stdout)?.lines();
+    let answers = answers.map(|line| -> Result<_> {
+        let answer: Value = serde_json::from_str(line)?;
+        Ok((answer["id"].to_string(), answer))
+    });
+    answers.collect()
+}
+
+#[test]
+fn mcp_tools_give_what_the_commands_print() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("one", 10, "Draw a map")?;
+    lab.agent("one", 11, "Drawn")?;
+    lab.save()?;
+    let call = |id: i64, name: &str, args: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": { "args": args } } })
+    };
+    let out = mcp(
+        &lab,
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            call(3, "search", json!(["map", "--who", "human"])),
+            call(4, "read", json!(["t3:one.N1", "--after", "1"])),
+            call(5, "read", json!(["t3:nobody"])),
+            call(6, "search", json!(["map", "--db=/etc/passwd"])),
+            call(7, "search", json!(["--", "--db"])),
+            call(8, "mcp", json!([])),
+            call(9, "search", json!("map")),
+            json!({ "jsonrpc": "2.0", "id": 10, "method": "resources/list" }),
+        ],
+    )?;
+    assert_eq!(out.len(), 10, "a notification has no answer");
+    assert_eq!(out["1"]["result"]["protocolVersion"], "2025-06-18");
+    let tools = out["2"]["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+    assert_eq!(names, ["search", "read"]);
+    let help = tools[0]["description"].as_str().unwrap();
+    assert!(help.contains("--by-chat"));
+    let text = |id: &str| {
+        let text = &out[id]["result"]["content"][0]["text"];
+        text.as_str().unwrap().to_owned()
+    };
+    assert_eq!(text("3"), lab.plain(&["search", "map", "--who", "human"])?);
+    assert_eq!(
+        text("4"),
+        lab.plain(&["read", "t3:one.N1", "--after", "1"])?
+    );
+    assert!(text("4").contains("Drawn"));
+    assert_eq!(out["3"]["result"]["isError"], false);
+    assert_eq!(out["5"]["result"]["isError"], true);
+    assert_eq!(out["7"]["result"]["isError"], false);
+    for id in ["6", "8", "9"] {
+        assert_eq!(out[id]["error"]["code"], -32602, "{}", out[id]);
+    }
+    assert_eq!(out["10"]["error"]["code"], -32601);
+    Ok(())
+}
+
+#[test]
+fn mcp_also_serves_clients_without_a_handshake() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("one", 10, "Draw a map")?;
+    lab.save()?;
+    let ask = |id: i64, method: &str, version: &str, mut params: Value| {
+        params["_meta"] = json!({ "io.modelcontextprotocol/protocolVersion": version });
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    };
+    let search = json!({ "name": "search", "arguments": { "args": ["map"] } });
+    let out = mcp(
+        &lab,
+        &[
+            ask(1, "server/discover", "2026-07-28", json!({})),
+            ask(2, "tools/list", "2026-07-28", json!({})),
+            ask(3, "tools/call", "2026-07-28", search.clone()),
+            ask(4, "tools/call", "2099-01-01", search),
+        ],
+    )?;
+    let versions = json!(["2026-07-28"]);
+    assert_eq!(out["1"]["result"]["supportedVersions"], versions);
+    for id in ["1", "2", "3"] {
+        assert_eq!(out[id]["result"]["resultType"], "complete");
+    }
+    assert_eq!(out["3"]["result"]["isError"], false);
+    assert_eq!(out["4"]["error"]["code"], -32022);
+    assert_eq!(out["4"]["error"]["data"]["supported"], versions);
+    Ok(())
+}
+
 #[test]
 fn later_pages_have_messages_from_a_clock_that_was_ahead() -> Result<()> {
     let lab = Lab::new()?;
@@ -1651,6 +1765,13 @@ fn git_filters_find_saved_threads_without_matching_transcript_words() -> Result<
     }
     let plain = lab.plain(&titles)?;
     assert!(plain.contains("fix/Atlas") && plain.contains(link));
+    let response = mcp(
+        &lab,
+        &[json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},
+        "name":"search","arguments":{"args": &titles[1..]}}})],
+    )?;
+    assert_eq!(response["1"]["result"]["content"][0]["text"], plain);
     Ok(())
 }
 

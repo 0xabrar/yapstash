@@ -25,6 +25,8 @@ pub struct Args {
 pub enum Action {
     Search(Search),
     Read(Read),
+    /// Offer search and read to an agent as MCP tools, over standard input and output
+    Mcp,
 }
 
 /// Find messages or titles in removed T3 Code threads
