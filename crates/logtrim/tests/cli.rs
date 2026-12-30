@@ -49,6 +49,19 @@ fn both_paths_have_to_be_given() {
     for args in [
         vec!["sync", "--home", dir.path().to_str().unwrap()],
         vec!["sync", "--db", "x"],
+        vec!["sync", "--only", "claude:a"],
+        vec!["sync", "--delete", "providers", "--stays"],
+        vec!["sync", "--delete"],
+        vec!["sync", "--delete", "t3"],
+        vec![
+            "sync",
+            "--delete",
+            "providers",
+            "--delete",
+            "providers-and-t3",
+        ],
+        vec!["sync", "--retention-days", "2"],
+        vec!["sync", "--guardian-review-days", "3"],
     ] {
         let out = logtrim(dir.path())
             .args(&args)
@@ -58,6 +71,85 @@ fn both_paths_have_to_be_given() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
         assert!(!dir.path().join(".local/share/chats").exists());
     }
+}
+
+fn sync(home: &Path, db: &Path, more: &[&str]) -> (bool, String) {
+    let out = logtrim(home)
+        .arg("sync")
+        .arg("--home")
+        .arg(home)
+        .arg("--db")
+        .arg(db)
+        .args(more)
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn standalone_archived_claude_is_checked_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, db) = (dir.path().join("home"), dir.path().join("chats.db"));
+    let project = home.join(".claude/projects/-code");
+    std::fs::create_dir_all(&project).unwrap();
+    let log = project.join("a.jsonl");
+    let line = r#"{"type":"user","timestamp":"2026-12-01T10:00:00Z","message":{"content":"Hi"}}"#;
+    std::fs::write(&log, format!("{line}\n")).unwrap();
+    let record = home.join(".config/Claude/claude-code-sessions/x/y/local_a.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let archived = r#"{"cliSessionId":"a","isArchived":true,"archiveSetAtMs":1796122800000}"#;
+    std::fs::write(&record, archived).unwrap();
+    let due = ["--now", "2026-12-08T11:00:00Z"];
+
+    assert!(!sync(&home, &db, &["--report"]).0 && !db.exists());
+    let (ok, text) = save(&home, &db);
+    assert!(
+        ok && !text.contains("deleted,") && !text.contains("OpenCode"),
+        "{text}"
+    );
+    assert!(log.exists() && record.exists());
+    let (ok, text) = sync(
+        &home,
+        &db,
+        &[&due[..], &["--report", "--delete", "providers-and-t3"]].concat(),
+    );
+    assert!(
+        ok && text.contains("0 chats would be deleted") && text.contains("outside T3 Code"),
+        "{text}"
+    );
+    assert!(log.exists() && record.exists());
+
+    let (ok, text) = sync(
+        &home,
+        &db,
+        &[
+            "--delete",
+            "providers-and-t3",
+            "--now",
+            "2026-12-08T10:59:59Z",
+        ],
+    );
+    assert!(
+        ok && text.contains("0 chats were deleted") && log.exists(),
+        "{text}"
+    );
+    assert!(
+        !sync(
+            &home,
+            &db,
+            &["--delete", "providers-and-t3", "--now", "soon"]
+        )
+        .0 && log.exists()
+    );
+    let (ok, text) = sync(
+        &home,
+        &db,
+        &[&due[..], &["--delete", "providers-and-t3"]].concat(),
+    );
+    assert!(ok && text.contains("0 chats were deleted"), "{text}");
+    assert!(!text.contains("OpenCode"), "{text}");
+    assert!(log.exists() && record.exists());
 }
 
 #[test]
@@ -106,6 +198,53 @@ fn config_uses_xdg_without_touching_the_archive_and_validates_edits() {
         .unwrap();
     assert!(out.status.success() && home.join(".config/yapstash/config.toml").exists());
     assert!(!home.join("relative").exists());
+}
+
+#[test]
+fn invalid_settings_stop_before_opening_the_archive_and_copies_are_isolated() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let xdg = home.join("custom");
+    std::fs::create_dir_all(xdg.join("yapstash")).unwrap();
+    for bad in [
+        "[cleanup]\nretention_days = 0",
+        "[cleanup]\nguardian_review_days = -1",
+        "[sources]\nexclude_projects = [' ']",
+        "[cleanup]\nretentoin_days = 1",
+        "[maintenance]\narchive_finished_chats = 'no'",
+        "[bad]",
+        "delete = true",
+        "###\n[",
+    ] {
+        std::fs::write(xdg.join("yapstash/config.toml"), bad).unwrap();
+        for args in [&["config", "check"][..], &["sync", "--delete", "providers"]] {
+            let out = logtrim(home)
+                .env("XDG_CONFIG_HOME", &xdg)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                !out.status.success()
+                    && String::from_utf8_lossy(&out.stderr).contains("config.toml"),
+                "{bad}: {out:?}"
+            );
+        }
+    }
+    assert!(!home.join(".local/share/chats").exists());
+    let explicit_home = |user: &Path| {
+        logtrim(user)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .args(["sync", "--home"])
+            .arg(home)
+            .arg("--db")
+            .arg(home.join("copy.db"))
+            .output()
+            .unwrap()
+    };
+    assert!(!explicit_home(home).status.success());
+    let other = tempfile::tempdir().unwrap();
+    let out = explicit_home(other.path());
+    assert!(out.status.success(), "{out:?}");
 }
 
 #[test]
