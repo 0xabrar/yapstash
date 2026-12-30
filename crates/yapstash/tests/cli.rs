@@ -318,9 +318,11 @@ impl Lab {
         Ok(refs(&out))
     }
     fn error(&self, args: &[&str]) -> Result<String> {
-        let out = self.run(args)?;
+        let out = self.run(&[args, &["--json"]].concat())?;
         assert!(!out.status.success(), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}");
         let out: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(out["results"], json!([]));
         Ok(out["error"].as_str().context("no error")?.to_owned())
     }
 }
@@ -329,6 +331,40 @@ fn refs(out: &Value) -> Vec<String> {
     let rows = out["results"].as_array().unwrap().iter();
     rows.map(|r| r["ref"].as_str().unwrap().to_owned())
         .collect()
+}
+
+#[test]
+fn no_arguments_prints_the_same_help_as_help_flag() -> Result<()> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_yapstash"));
+    let bare = output(&mut command)?;
+    let help = output(command.arg("--help"))?;
+    assert!(bare.status.success() && bare.stderr.is_empty());
+    assert_eq!(bare.stdout, help.stdout);
+    assert!(String::from_utf8(bare.stdout)?.contains("\nUsage: yapstash"));
+    Ok(())
+}
+
+#[test]
+fn plain_errors_go_to_stderr_and_json_is_opt_in() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("one", 10, "Draw a map")?;
+    lab.save()?;
+    let usage = lab.run(&["read"])?;
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(usage.stdout.is_empty());
+    assert!(String::from_utf8(usage.stderr)?.contains("\nUsage: yapstash read"));
+    let missing = lab.run(&["read", "nothing"])?;
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    assert!(String::from_utf8(missing.stderr)?.contains("unknown chat"));
+    let literal = lab.run(&["read", "--", "--json"])?;
+    assert!(!literal.status.success() && literal.stdout.is_empty());
+    let json = lab.run(&["--json", "read"])?;
+    assert_eq!(json.status.code(), Some(1));
+    assert!(json.stderr.is_empty());
+    let error: Value = serde_json::from_slice(&json.stdout)?;
+    assert!(error["error"].as_str().unwrap().contains("Usage:"));
+    Ok(())
 }
 
 #[test]
@@ -1569,7 +1605,8 @@ fn a_search_for_words_says_how_to_rebuild_an_index_that_cannot_be_read() -> Resu
     let broken = lab.without_index(folder.path())?;
     let out = lab.run_on(&broken, &["search", "--words", "map"])?;
     assert!(!out.status.success());
-    let text = String::from_utf8(out.stdout)?;
+    assert!(out.stdout.is_empty());
+    let text = String::from_utf8(out.stderr)?;
     assert!(text.contains("logtrim rebuild-index"), "{text}");
     Ok(())
 }
@@ -1649,6 +1686,10 @@ fn mcp_tools_give_what_the_commands_print() -> Result<()> {
     assert!(text("4").contains("Drawn"));
     assert_eq!(out["3"]["result"]["isError"], false);
     assert_eq!(out["5"]["result"]["isError"], true);
+    assert_eq!(
+        text("5").as_bytes(),
+        lab.run(&["read", "t3:nobody"])?.stderr
+    );
     assert_eq!(out["7"]["result"]["isError"], false);
     for id in ["6", "8", "9"] {
         assert_eq!(out[id]["error"]["code"], -32602, "{}", out[id]);

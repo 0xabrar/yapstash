@@ -21,8 +21,8 @@ sys.path.insert(0, str(CONTROL.parent))
 import world
 
 DAY = timedelta(days=1)
-DEFAULT_DAYS = 30
-WAIT = DEFAULT_DAYS * DAY
+DEFAULT_SECONDS = 2_592_000
+WAIT = timedelta(seconds=DEFAULT_SECONDS)
 MS = timedelta(milliseconds=1)
 FAMILY = ("docker", "docker-delegate", "docker-notes")
 WAITING = "still within the retention period"
@@ -35,7 +35,7 @@ def model():
     cases = {"": None, "backdate": "NeverEarly", "no activity": "NeverEarly",
              "old wait": "NeverEarly", "no holds": "NeverEarly",
              "parent only": "NeverEarly", "ignore open": "NeverEarly",
-             "one day late": "RecognizeDue"}
+             "one second late": "RecognizeDue"}
     evidence = Path(tempfile.mkdtemp(prefix="eligibility-", dir=os.getenv("PROJECT_TMP") or None)).resolve()
     print("model evidence", evidence, flush=True)
     if not jar.is_file():
@@ -106,19 +106,19 @@ class Run:
     def settle(self, at, thread="docker"):
         self.change(thread, settledAt=world.iso(at), settledOverride="settled", unsettledAt=None)
 
-    def settings(self, days=None):
+    def settings(self, seconds=None):
         text = "[maintenance]\ncompact_opencode = false"
-        if days is not None:
-            text += f"\n[cleanup]\nretention_days = {days}"
+        if seconds is not None:
+            text += f"\n[cleanup]\nretention_seconds = {seconds}"
         self.call("settings", text)
-        self.days = days or DEFAULT_DAYS
+        self.seconds = seconds or DEFAULT_SECONDS
 
     def check(self, label, when, reason=None, override=None, *, reopen_after_preview=False):
         print(f"  {label} at {world.iso(when)}: {reason or 'due'}", flush=True)
         args = ["--now", world.iso(when)]
         if override:
-            args.extend(["--retention-days", str(override)])
-        policy = f"Retention in days: finished chats {override or self.days},"
+            args.extend(["--retention-seconds", str(override)])
+        policy = f"Retention in seconds: finished chats {override or self.seconds},"
         before = self.call("originals", "--label", label + "-before")
         for id in FAMILY:
             require(f"t3        {id}  there" in before, f"Missing live {id}")
@@ -176,7 +176,7 @@ def retention(run):
     start = run.start
     run.settle(start)
     run.check("default", start + WAIT - MS, WAITING)
-    run.settings(45)
+    run.settings(3_888_000)
     run.check("extended", start + WAIT, WAITING)
     run.boundary(start + 45 * DAY)
 
@@ -184,10 +184,10 @@ def retention(run):
 def override(run):
     start = run.start
     run.settle(start)
-    run.settings(30)
-    run.check("override-early", start + 8 * DAY - MS, WAITING, override=8)
-    run.check("still-extended", start + 8 * DAY, WAITING)
-    run.check("override-due", start + 8 * DAY, override=8)
+    run.settings(1_800)
+    run.check("override-early", start + timedelta(seconds=10) - MS, WAITING, override=10)
+    run.check("still-extended", start + timedelta(seconds=10), WAITING)
+    run.check("override-due", start + timedelta(seconds=10), override=10)
 
 
 def reopen(run):

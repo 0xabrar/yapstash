@@ -16,7 +16,7 @@ use std::{
 };
 use store::{App, Chat, Filter, Original, Reader, Save, Source, SourceId, Text, Writer};
 
-const DAY: i64 = 24 * 60 * 60 * 1000;
+const MILLIS_PER_SECOND: i64 = 1_000;
 
 #[derive(Debug, Default)]
 pub struct Cleaned {
@@ -511,7 +511,7 @@ impl<'a> Clean<'a> {
             return Err(Keep::Excluded);
         }
         let at = self.apps.finished(family)?;
-        let wait = i64::from(self.config.cleanup.retention_days.get()) * DAY;
+        let wait = i64::from(self.config.cleanup.retention_seconds.get()) * MILLIS_PER_SECOND;
         if at.saturating_add(wait) > self.now {
             return Err(Keep::Waiting);
         }
@@ -784,7 +784,7 @@ impl<'a> Clean<'a> {
     }
 
     fn recent(&self, reading: &extract::Reading) -> bool {
-        let wait = i64::from(self.config.cleanup.retention_days.get()) * DAY;
+        let wait = i64::from(self.config.cleanup.retention_seconds.get()) * MILLIS_PER_SECOND;
         reading
             .active
             .times()
@@ -929,11 +929,9 @@ impl<'a> Clean<'a> {
                     .read_for_check(&found, None)?
                     .entries;
                 let last = entries.iter().map(|e| e.time).max();
-                let is_over = last.is_some_and(|last| {
-                    last.saturating_add(
-                        i64::from(self.config.cleanup.guardian_review_days.get()) * DAY,
-                    ) <= self.now
-                });
+                let seconds = self.config.cleanup.guardian_review_seconds.get();
+                let wait = i64::from(seconds) * MILLIS_PER_SECOND;
+                let is_over = last.is_some_and(|last| last.saturating_add(wait) <= self.now);
                 if !is_over || self.apps.open_in_app(id) {
                     return Ok(false);
                 }

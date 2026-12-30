@@ -29,3 +29,15 @@ contents:
     dst: /usr/share/licenses/yapstash/LICENSE
     file_info:
       mode: 0644
+  - src: target/notices/dependencies.txt
+    dst: /usr/share/licenses/yapstash/dependencies.txt
+    file_info:
+      mode: 0644
+  - src: target/notices/rust.html
+    dst: /usr/share/licenses/yapstash/rust.html
+    file_info:
+      mode: 0644
+  - src: packaging/MUSL-COPYRIGHT
+    dst: /usr/share/licenses/yapstash/MUSL-COPYRIGHT
+    file_info:
+      mode: 0644

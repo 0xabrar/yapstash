@@ -2,6 +2,10 @@
 
 `yapstash` searches saved T3 Code threads after `logtrim` records their removal from T3 Code. Use T3 Code's own search for threads that still exist there.
 
+Run `yapstash` by itself for help and examples. Errors go to standard error.
+With `--json`, results and errors go to standard output as JSON. A failed
+command still exits with a nonzero status.
+
 ```sh
 yapstash search --words lock screen wallpaper clock
 yapstash search "lock screen" --who human

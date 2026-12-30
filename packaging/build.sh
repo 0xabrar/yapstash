@@ -23,6 +23,12 @@ if [[ "$logtrim_version" != "logtrim $VERSION" ]]; then
     exit 1
 fi
 export RELEASE=1
+mkdir -p target/notices
+cargo fetch --locked
+cargo about generate --workspace --target "$target" --frozen --fail \
+    --config packaging/about.toml packaging/notices.hbs -o target/notices/dependencies.txt
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" target/notices/rust.html
+
 out="target/packages/$VERSION"
 mkdir -p "$out"
 for format in deb rpm archlinux; do

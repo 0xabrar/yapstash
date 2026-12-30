@@ -4,8 +4,12 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "Search and read saved T3 Code threads after their removal from T3 Code.",
-    after_help = "Start with search, then read around what it found. `yapstash search --help` and `yapstash read --help` say more."
+    about = "Search saved conversations after they leave T3 Code.",
+    after_help = "Examples:
+  yapstash search \"lock screen\"
+  yapstash read t3:ID.N42 --before 2 --after 4
+
+Use a reference from your search results with `yapstash read`."
 )]
 pub struct Args {
     #[command(subcommand)]
@@ -16,7 +20,7 @@ pub struct Args {
     /// Saved database to query. Pass with --home
     #[arg(long, global = true)]
     pub db: Option<PathBuf>,
-    /// Machine-readable results, with everything that could not be read
+    /// JSON results and errors, including unreadable records
     #[arg(long, global = true)]
     pub json: bool,
 }
@@ -25,7 +29,7 @@ pub struct Args {
 pub enum Action {
     Search(Search),
     Read(Read),
-    /// Offer search and read to an agent as MCP tools, over standard input and output
+    /// Serve search and read as MCP tools over stdio
     Mcp,
 }
 

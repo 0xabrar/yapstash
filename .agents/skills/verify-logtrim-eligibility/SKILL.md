@@ -39,7 +39,7 @@ The runner prints a model directory and one evidence directory per CLI case. The
 
 - Check `steps.txt` for the setup, settings, dates and doctor. Each numbered transcript includes the command or inventory. CLI transcripts include output, errors, exit code and any requests to provider commands and T3.
 - A preview must leave the archive and originals unchanged. A hold must name the reason, send no deletion request and leave the inventory unchanged. At the deadline exactly one T3 request must remove the three Docker chats. Compare files, hashes, T3 rows and provider sessions. Require all three chats in a separate `yapstash search docker --kind all`.
-- The [configuration](Eligibility.cfg) checks `NeverEarly` and `RecognizeDue`. TLC compares decisions computed from dates with an independent count of whole days since a finish or message. It explores a parent and delegate, days 0 through 3, waits of one or two days, changing holds, reopening, repeated settlement, auto-settlement and new messages. A correct run must pass. Seven altered decisions must each violate the expected invariant, including one that treats open chats as finished. Inspect their shortest traces in the model logs.
+- The [configuration](Eligibility.cfg) checks `NeverEarly` and `RecognizeDue`. TLC compares decisions computed from dates with an independent count of whole seconds since a finish or message. It explores a parent and delegate, seconds 0 through 3, waits of one or two seconds, changing holds, reopening, repeated settlement, auto-settlement and new messages. A correct run must pass. Seven altered decisions must each violate the expected invariant, including one that treats open chats as finished. Inspect their shortest traces in the model logs.
 
 ### Limits
 

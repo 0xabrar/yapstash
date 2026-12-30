@@ -46,7 +46,7 @@ enum Command {
 #[command(group(ArgGroup::new("freeing").args(["delete", "report"]).multiple(true)))]
 struct Sync {
     /// After saving, clean up chats settled or archived in T3 Code after the wait
-    /// (default 30 days). Standalone logs stay on disk. By default, archive eligible
+    /// (default 2592000 seconds, or 30 days). Standalone logs stay on disk. By default, archive eligible
     /// Claude and Codex chats before deletion and compact idle OpenCode storage
     #[arg(long, value_enum, value_name = "MODE")]
     delete: Option<DeleteMode>,
@@ -70,12 +70,12 @@ struct Sync {
     /// Act as if it was this time, such as 2027-01-31T04:00:00Z
     #[arg(long, requires = "freeing")]
     now: Option<DateTime<Utc>>,
-    /// Override the wait for finished chats, in whole days
+    /// Override the wait for finished chats, in whole seconds
     #[arg(long, requires = "freeing")]
-    retention_days: Option<std::num::NonZeroU32>,
-    /// Override the separate wait for Codex guardian reviews, in whole days
+    retention_seconds: Option<std::num::NonZeroU32>,
+    /// Override the separate wait for Codex guardian reviews, in whole seconds (default 86400)
     #[arg(long, requires = "freeing")]
-    guardian_review_days: Option<std::num::NonZeroU32>,
+    guardian_review_seconds: Option<std::num::NonZeroU32>,
     /// Another home folder whose chats to save, with --db. Yours when left out
     #[arg(long, requires = "db")]
     home: Option<PathBuf>,
@@ -119,8 +119,8 @@ impl Sync {
             only,
             stays,
             now,
-            retention_days,
-            guardian_review_days,
+            retention_seconds,
+            guardian_review_seconds,
             home,
             db,
         } = self;
@@ -129,11 +129,11 @@ impl Sync {
         ensure!(home.is_dir(), "there is no folder {}", home.display());
         let path = config::path(&home, is_copy);
         let mut config = config::load(&path)?;
-        if let Some(days) = retention_days {
-            config.cleanup.retention_days = days;
+        if let Some(seconds) = retention_seconds {
+            config.cleanup.retention_seconds = seconds;
         }
-        if let Some(days) = guardian_review_days {
-            config.cleanup.guardian_review_days = days;
+        if let Some(seconds) = guardian_review_seconds {
+            config.cleanup.guardian_review_seconds = seconds;
         }
         config.delete = delete.unwrap_or_default();
         let cleanup = report || delete.is_some();
@@ -144,9 +144,9 @@ impl Sync {
                 "No file at"
             };
             println!(
-                "Retention in days: finished chats {}, Codex guardian reviews {}. {origin}: {}",
-                config.cleanup.retention_days,
-                config.cleanup.guardian_review_days,
+                "Retention in seconds: finished chats {}, Codex guardian reviews {}. {origin}: {}",
+                config.cleanup.retention_seconds,
+                config.cleanup.guardian_review_seconds,
                 path.display()
             );
         }

@@ -43,9 +43,10 @@ Prefer to do it yourself? [Install a Linux package](docs/setup.md#linux-package)
 Both installs give you two commands. `logtrim` saves your chats and deletes old logs:
 
 ```sh
-logtrim sync            # save new messages
-logtrim sync --report   # preview what would be deleted
-logtrim config edit     # change the settings
+logtrim config edit              # change the settings
+logtrim sync                     # save new messages
+logtrim sync --report            # preview what would be deleted
+logtrim sync --delete providers  # delete eligible provider logs
 ```
 
 `yapstash` searches your saved chats:
@@ -56,7 +57,7 @@ yapstash search login                      # find every mention
 yapstash search login --who human          # only what you said
 yapstash search login --since 2026-12-01   # only since a date
 yapstash search login --titles             # find a chat by its title
-yapstash read t3:3f2a91c0              # open a chat by its ID
+yapstash read t3:3f2a91c0                  # open a chat by its ID
 ```
 
 A search finds every thread that yapstash saved and then deleted from T3 Code. Your active and settled threads are still in T3 Code, so the skill and the MCP server tell your agent to use T3 Code's own search for those.
@@ -67,11 +68,11 @@ Add `--help` to any command to see all its options.
 
 ## Deleting old logs
 
-Deletion is off until you turn it on. To turn it on, ask your agent to add `--delete providers` to the daily automation. Once deletion is on, yapstash waits 30 days after a thread is settled or archived in T3 Code before deleting its logs. The thread itself stays in T3 Code. Chats [outside T3 Code](docs/how-it-works.md#chats-outside-t3-code) stay on disk and out of the archive. You can [change the wait, the schedule, and which projects it skips](docs/configuration.md).
+With `--delete providers`, yapstash waits 30 days by default after you settle or archive a thread in T3 Code, then deletes its logs. You can [change the wait, the schedule, and which projects to skip](docs/configuration.md).
 
-To keep T3 Code small too, turn on **Settings → Labs → Delete old tool calls** in T3 Code v0.1.18 or later. That removes most of the bulk, so we recommend keeping your threads there. If you still want to delete them, use `--delete providers-and-t3`.
+**Deletion is permanent.** Preview it with `logtrim sync --report`. Running threads and threads with open pull requests [always stay](docs/how-it-works.md#what-yapstash-never-deletes). Chats [outside T3 Code](docs/how-it-works.md#chats-outside-t3-code) stay on disk.
 
-**You can't undo a deletion**, so run `logtrim sync --report` first. Threads that are running or have an open pull request [always stay](docs/how-it-works.md#what-yapstash-never-deletes).
+We recommend keeping your threads in T3 Code. In v0.1.18 or later, **Settings → Labs → Delete old tool calls** removes most of the bulk. To delete the threads too, use `--delete providers-and-t3`.
 
 ## Documentation
 

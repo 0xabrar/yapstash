@@ -13,6 +13,7 @@ use std::{
 use store::Entry;
 
 const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
 const START_OF_2026_12_01: i64 = 1_796_083_200_000;
 const PID_THAT_CANNOT_EXIST: u32 = u32::MAX;
 const FINISHED: i64 = START_OF_2026_12_01 + 11 * HOUR;
@@ -1166,8 +1167,8 @@ fn a_listed_chat_waits_for_retention_but_not_for_the_sidebar() -> Result<()> {
         let log = format!("rollout-2026-12-01T10-00-00-{CODEX}.jsonl");
         let original = world.home().join(".codex/sessions/2026/12/01").join(&log);
         let moved = world.home().join(".codex/archived_sessions").join(log);
-        let config: Config = toml::from_str("[cleanup]\nretention_days = 2")?;
-        let due = FINISHED + 2 * DAY;
+        let config: Config = toml::from_str("[cleanup]\nretention_seconds = 10")?;
+        let due = FINISHED + 10_000;
         let mut db = Writer::open(&world.db())?;
         let (_, early) = run_only(&world.home(), &mut db, due - 1, None, &[], &config)?;
         assert!(early.archived.is_empty() && early.deleted.is_empty());
@@ -1406,19 +1407,20 @@ fn a_review_by_codex_s_guardian_is_deleted_after_a_day_and_never_saved() -> Resu
     assert_eq!(world.clean(said + DAY - 1)?.reviews, 0);
     assert!(is_there(1)? && is_there(2)?);
     let db = Reader::open(&world.db())?;
-    let config: Config = toml::from_str("[cleanup]\nretention_days = 1\nguardian_review_days = 3")?;
+    let config: Config =
+        toml::from_str("[cleanup]\nretention_seconds = 1\nguardian_review_seconds = 3")?;
     assert_eq!(
-        report_only(&world.home(), &db, said + DAY, None, &[], &config)?.reviews,
+        report_only(&world.home(), &db, said + 2_999, None, &[], &config)?.reviews,
         0
     );
     assert_eq!(
-        report_only(&world.home(), &db, said + 3 * DAY, None, &[], &config)?.reviews,
+        report_only(&world.home(), &db, said + 3_000, None, &[], &config)?.reviews,
         1
     );
     let (_, done) = run_only(
         &world.home(),
         &mut Writer::open(&world.db())?,
-        said + DAY,
+        said + 2_999,
         None,
         &[],
         &config,

@@ -36,17 +36,19 @@ Write a project's title exactly as T3 Code shows it, including capital letters. 
 
 ## Change how long yapstash waits before deleting
 
-With deletion on, yapstash [waits 30 days](how-it-works.md#the-life-of-a-thread) after a thread is settled or archived in T3 Code before cleaning up its logs. This wait never applies to standalone chats. To wait 2 days instead:
+With deletion on, yapstash [waits 2,592,000 seconds (30 days)](how-it-works.md#the-life-of-a-thread) by default after a thread is settled or archived in T3 Code. Cleanup happens on the next eligible run. Standalone chats stay on disk.
+
+To wait 30 minutes, set the wait to 1,800 seconds.
 
 ```toml
 [cleanup]
-retention_days = 2
+retention_seconds = 1800
 ```
 
-To see what that would delete, without deleting anything:
+To preview a 10-second wait without changing your settings or deleting anything, run
 
 ```sh
-logtrim sync --report --retention-days 2
+logtrim sync --report --retention-seconds 10
 ```
 
 ## Change how often yapstash runs
@@ -82,8 +84,8 @@ compact_opencode = false
 
 ```toml
 [cleanup]
-retention_days = 30
-guardian_review_days = 1
+retention_seconds = 2592000
+guardian_review_seconds = 86400
 
 [sources]
 t3 = true
@@ -97,9 +99,9 @@ archive_finished_chats = true
 compact_opencode = true
 ```
 
-Codex sometimes asks a model whether a command may run, and keeps a log of each check. Codex calls these checks guardian reviews. `guardian_review_days` sets how long to keep them. yapstash deletes them without saving them. To try another number for one run, use `--guardian-review-days`.
+Codex sometimes asks a model whether a command may run, and keeps a log of each check. Codex calls these checks guardian reviews. `guardian_review_seconds` defaults to 86,400 seconds (one day). yapstash deletes the reviews without saving them. To try another wait for one run, use `--guardian-review-seconds`.
 
-Days are whole numbers from 1 up. If the file has a mistake or a setting that doesn't exist, yapstash stops before it saves or deletes anything.
+Both waits take a whole number from 1 to 4,294,967,295 seconds. If the file has a mistake or a setting that doesn't exist, yapstash stops before it saves or deletes anything.
 
 ## Where the files are
 

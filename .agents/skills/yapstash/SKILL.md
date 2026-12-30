@@ -44,7 +44,7 @@ yapstash search --pr 'example/desktop#42'
 yapstash read t3:THREAD.N42 --before 3 --after 5
 ```
 
-For anything else, such as dates, worker chats or counts, `yapstash search --help` and `yapstash read --help` list every option. Use other methods only when the results are incomplete or unclear.
+Run `yapstash` for examples or `yapstash search --help` and `yapstash read --help` for every option. Errors go to standard error unless you request JSON with `--json`. Use other methods only when the results are incomplete or unclear.
 
 ### What the help doesn't tell you
 
@@ -62,7 +62,7 @@ For anything else, such as dates, worker chats or counts, `yapstash search --hel
 
 ### When T3 Code threads enter search
 
-`logtrim` saves T3 Code conversations nightly. It identifies ordinary Claude Code and Codex logs by session. If a Claude folder name is ambiguous, it can read a short prefix to check project exclusions. After the configured retention period (30 days by default), a finished thread may qualify for cleanup. If cleanup waits, keep using native T3 Code. Gemini and Antigravity conversations are covered only through T3 Code.
+`logtrim` saves T3 Code conversations nightly. It identifies ordinary Claude Code and Codex logs by session. If a Claude folder name is ambiguous, it can read a short prefix to check project exclusions. A finished thread may qualify for cleanup after `retention_seconds` (2,592,000 seconds or 30 days by default). If cleanup waits, keep using native T3 Code. Gemini and Antigravity conversations are covered only through T3 Code.
 
 ### What `yapstash` doesn't have
 

@@ -746,34 +746,34 @@ fn config_and_one_run_overrides_use_the_same_cutoff_in_report_and_delete() -> Re
     world.settle("main", SETTLED)?;
     let config = world.home().join(".config/yapstash/config.toml");
     fs::create_dir_all(config.parent().unwrap())?;
-    fs::write(config, "[cleanup]\nretention_days = 2")?;
+    fs::write(config, "[cleanup]\nretention_seconds = 10")?;
     world.save();
     let run = |args: &[&str]| {
-        world.logtrim(&[&["sync", "--now", "2026-12-03T11:00:00Z"][..], args].concat())
+        world.logtrim(&[&["sync", "--now", "2026-12-01T11:00:10Z"][..], args].concat())
     };
     let (ok, text) = run(&[
         "--report",
         "--delete",
         "providers-and-t3",
-        "--guardian-review-days",
+        "--guardian-review-seconds",
         "5",
     ]);
     assert!(
         ok && text.contains("1 chats would be deleted")
-            && text.contains("guardian reviews 5")
+            && text.contains("Retention in seconds: finished chats 10, Codex guardian reviews 5.")
             && world.is_there(),
         "{text}"
     );
     let (ok, text) = run(&["--report", "--delete", "providers-and-t3"]);
     assert!(
-        ok && text.contains("1 chats would be deleted") && text.contains("guardian reviews 1"),
+        ok && text.contains("1 chats would be deleted") && text.contains("guardian reviews 86400."),
         "{text}"
     );
-    assert!(!run(&["--delete", "providers-and-t3", "--retention-days", "0"]).0);
+    assert!(!run(&["--delete", "providers-and-t3", "--retention-seconds", "0"]).0);
     for mode in [&["--report"][..], &[]] {
         let (ok, text) = run(&[
             mode,
-            &["--delete", "providers-and-t3", "--retention-days", "3"],
+            &["--delete", "providers-and-t3", "--retention-seconds", "11"],
         ]
         .concat());
         assert!(ok && text.contains("0 chats") && world.is_there(), "{text}");

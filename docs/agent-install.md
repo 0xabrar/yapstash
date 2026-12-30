@@ -40,7 +40,7 @@ For a new setup, reuse an installed pair of matching versions. If one command is
 
 If neither command is installed, ask **“How would you like to install yapstash?”** and wait for the answer before showing the plan.
 
-- **Install a prebuilt Linux package.** You run one administrator command. Both programs go in `/usr/bin`. No compiler needed.
+- **Install a prebuilt Linux package system-wide.** You run one administrator command. Both programs go in `/usr/bin`. No compiler needed.
 - **Build from source.** The agent builds both programs in your account and installs them in `~/.local/bin`. This needs Git, Rust, a C compiler and about 1 GB of free space.
 
 Name the matching package and version in the question. If it's a pre-release, label it **pre-release**. If no package matches the system, explain why and ask whether to build from source. Never switch methods without asking.
@@ -204,8 +204,8 @@ If the computer misses a day, the next run saves what is still in T3 Code. `logt
 
 Do this step only after every earlier step works.
 
-1. Run `logtrim config show`, and tell the user how long `logtrim` waits before it deletes a finished chat (30 days by default) and a guardian review (1 day by default). In a guardian review, Codex asks a model whether a command may run.
-2. Ask the user how long to keep the original logs. To preview another wait, run `logtrim sync --report --retention-days N`.
+1. Run `logtrim config show` and explain both waits. Finished chats default to 2,592,000 seconds (30 days) and guardian reviews to 86,400 seconds (one day). In a guardian review, Codex asks a model whether a command may run.
+2. Ask the user how long to keep the original logs. Convert the answer to whole seconds. To preview another wait, run `logtrim sync --report --retention-seconds N`.
 3. If the user chooses another wait, [change the setting](configuration.md#change-how-long-yapstash-waits-before-deleting).
 4. If the user's terminal sets `XDG_CONFIG_HOME`, set it to the same value for the daily run.
 5. Show what `logtrim` would delete with the final settings:

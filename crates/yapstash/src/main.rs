@@ -14,7 +14,7 @@ mod words;
 use anyhow::{ensure, Context, Result};
 use args::{Action, Args, Read, Search};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use history::Chat;
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
@@ -337,39 +337,59 @@ fn coverage(db: &store::Reader) -> Result<Value> {
         "saved_at": db.saved_at()?.map(iso).transpose()?,
     }))
 }
-fn run(args: Result<Args, clap::Error>) -> Result<Value> {
-    let a = match args {
-        Ok(a) => a,
-        Err(e) if e.use_stderr() => anyhow::bail!("{e}"),
-        Err(e) => e.exit(),
-    };
+fn run(a: Args) -> Result<Value> {
     let (_, db) = store::places(a.home, a.db)?;
-    let result = match a.action {
+    match a.action {
         Action::Read(a) => read::read(&db, &a),
         Action::Search(a) => search::search(&db, a),
         Action::Mcp => unreachable!("main serves it"),
-    }?;
-    if !a.json {
-        output::plain(&result)?;
-        return Ok(Value::Null);
     }
-    Ok(result)
 }
 fn now() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64)
 }
+fn print_json(value: &Value) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    writeln!(out)
+}
+
+fn json_error(error: impl std::fmt::Display) -> ! {
+    let _ = print_json(&json!({"error": error.to_string(), "results": []}));
+    std::process::exit(1)
+}
+
 fn main() {
+    if let Err(err) = cli() {
+        if err.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("error: {err}");
+        }
+        std::process::exit(1);
+    }
+}
+
+fn cli() -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--worker-scheduler")) {
         std::process::exit(i32::from(service::serve().is_err()));
     }
-    let args = Args::try_parse();
-    if let Ok(Args {
+    if std::env::args_os().len() == 1 {
+        return Args::command().print_help();
+    }
+    let args = Args::try_parse().unwrap_or_else(|err| {
+        // Parsing failed before clap could return the global output flag.
+        let mut options = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+        if err.use_stderr() && options.any(|arg| arg == "--json") {
+            json_error(err);
+        }
+        err.exit()
+    });
+    if let Args {
         action: Action::Mcp,
         home,
         db,
         ..
-    }) = args
+    } = args
     {
         std::process::exit(i32::from(mcp::Server { home, db }.serve().is_err()));
     }
@@ -387,18 +407,16 @@ fn main() {
             libc::setrlimit(libc::RLIMIT_AS, &limits);
         }
     }
-    let (v, code) = match run(args) {
-        Ok(v) => (v, 0),
-        Err(e) => (json!({"error":format!("{e:#}"),"results":[]}), 1),
-    };
-    if v.is_null() {
-        return;
+    let json = args.json;
+    match run(args) {
+        Ok(value) if json => print_json(&value),
+        Ok(value) => output::plain(&value),
+        Err(err) if json => json_error(format_args!("{err:#}")),
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            std::process::exit(1)
+        }
     }
-    let mut out = std::io::stdout().lock();
-    if serde_json::to_writer(&mut out, &v).is_err() || writeln!(out).is_err() {
-        std::process::exit(1)
-    }
-    std::process::exit(code)
 }
 
 #[cfg(test)]

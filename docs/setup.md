@@ -10,9 +10,13 @@ Choose one way to install both commands. Neither starts a service or changes you
 
 ### Linux package
 
-On x86-64 Linux, download the package for your distribution and `SHA256SUMS` from the same [GitHub release](https://github.com/0xabrar/yapstash/releases).
+On x86-64 Linux, download your distribution's package and `SHA256SUMS` from the same [GitHub release](https://github.com/0xabrar/yapstash/releases) into an empty folder. Check the download there before installing it.
 
-In the download folder, run `sha256sum --ignore-missing -c SHA256SUMS`. If your file says `OK`, run the matching command with its filename.
+```sh
+sha256sum --strict --ignore-missing -c SHA256SUMS
+```
+
+Continue only if the command succeeds and prints `OK` for the exact filename you downloaded. Use that filename in the matching command below.
 
 ```sh
 sudo apt install ./yapstash_0.1.0-1_amd64.deb          # Debian or Ubuntu
@@ -20,7 +24,7 @@ sudo dnf install ./yapstash-0.1.0-1.x86_64.rpm         # Fedora
 sudo pacman -U ./yapstash-0.1.0-1-x86_64.pkg.tar.zst # Arch
 ```
 
-The package installs both commands in `/usr/bin`. Continue with [Save your chats](#save-your-chats) as your regular user.
+The package installs both commands system-wide in `/usr/bin`. It doesn't add an update repository. For a new install, [save your chats](#save-your-chats) as your regular user. For a new version, follow the [update steps](agent-install.md#update-yapstash).
 
 ### Build from source
 

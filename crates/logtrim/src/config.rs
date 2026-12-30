@@ -51,15 +51,15 @@ impl DeleteMode {
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cleanup {
-    pub retention_days: NonZeroU32,
-    pub guardian_review_days: NonZeroU32,
+    pub retention_seconds: NonZeroU32,
+    pub guardian_review_seconds: NonZeroU32,
 }
 
 impl Default for Cleanup {
     fn default() -> Self {
         Self {
-            retention_days: NonZeroU32::new(30).unwrap(),
-            guardian_review_days: NonZeroU32::MIN,
+            retention_seconds: NonZeroU32::new(2_592_000).unwrap(),
+            guardian_review_seconds: NonZeroU32::new(86_400).unwrap(),
         }
     }
 }
@@ -189,7 +189,7 @@ fn write(path: &Path, edit: bool) -> Result<()> {
         .create(dir)?;
     let mut tmp = tempfile::Builder::new().suffix(".toml").tempfile_in(dir)?;
     let defaults = format!(
-        "# Use --delete providers or --delete providers-and-t3 with logtrim sync. Days are whole 24-hour periods.\n{}",
+        "# Use --delete providers or --delete providers-and-t3 with logtrim sync. Both waits are in whole seconds.\n{}",
         toml::to_string_pretty(&Config::default())?
     );
     tmp.write_all(prior.as_deref().unwrap_or(&defaults).as_bytes())?;

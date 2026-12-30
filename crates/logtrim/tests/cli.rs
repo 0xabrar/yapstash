@@ -60,8 +60,11 @@ fn both_paths_have_to_be_given() {
             "--delete",
             "providers-and-t3",
         ],
-        vec!["sync", "--retention-days", "2"],
-        vec!["sync", "--guardian-review-days", "3"],
+        vec!["sync", "--retention-seconds", "2"],
+        vec!["sync", "--guardian-review-seconds", "3"],
+        vec!["sync", "--report", "--retention-days", "1"],
+        vec!["sync", "--report", "--guardian-review-days", "1"],
+        vec!["sync", "--report", "--guardian-review-seconds", "0"],
     ] {
         let out = logtrim(dir.path())
             .args(&args)
@@ -216,20 +219,17 @@ fn config_uses_xdg_without_touching_the_archive_and_validates_edits() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success()
-            && text.contains("retention_days = 30")
-            && text.contains("guardian_review_days = 1")
+            && text.contains("retention_seconds = 2592000")
+            && text.contains("guardian_review_seconds = 86400")
     );
     assert!(config("check", "").status.success() && !file.exists());
     assert!(config("init", "").status.success() && file.exists());
-    assert!(
-        config("edit", "sed -i 's/retention_days = 30/retention_days = 2/'")
-            .status
-            .success()
-    );
+    let editor = "sed -i 's/retention_seconds = 2592000/retention_seconds = 1800/'";
+    assert!(config("edit", editor).status.success());
     let edited = std::fs::read_to_string(&file).unwrap();
-    assert!(edited.contains("retention_days = 2"));
+    assert!(edited.contains("retention_seconds = 1800"));
     assert!(!config("init", "").status.success());
-    assert!(!config("edit", "sed -i 's/retention_days/typo/'")
+    assert!(!config("edit", "sed -i 's/retention_seconds/typo/'")
         .status
         .success());
     assert!(!config("edit", "false").status.success());
@@ -253,10 +253,12 @@ fn invalid_settings_stop_before_opening_the_archive_and_copies_are_isolated() {
     let xdg = home.join("custom");
     std::fs::create_dir_all(xdg.join("yapstash")).unwrap();
     for bad in [
-        "[cleanup]\nretention_days = 0",
-        "[cleanup]\nguardian_review_days = -1",
+        "[cleanup]\nretention_seconds = 0",
+        "[cleanup]\nretention_seconds = 0.5",
+        "[cleanup]\nguardian_review_days = 1",
+        "[cleanup]\nguardian_review_seconds = -1",
         "[sources]\nexclude_projects = [' ']",
-        "[cleanup]\nretentoin_days = 1",
+        "[cleanup]\nretention_days = 1",
         "[maintenance]\narchive_finished_chats = 'no'",
         "[bad]",
         "delete = true",

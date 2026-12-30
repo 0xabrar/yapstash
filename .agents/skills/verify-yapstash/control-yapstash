@@ -504,7 +504,7 @@ def check(_):
         verify("run", "--", "yapstash", "search", "--any", "Toolargumentledger", "Tooloutputledger",
                "Thoughtledger", "--kind", "all", expect=["0 messages in 0 chats"])
         check_index(run, verify)
-        verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3", "--retention-days", "1",
+        verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3", "--retention-seconds", "86400",
                expect=["0 chats were deleted"])
         if verify("originals", "--label", "after-short-wait") != after:
             fail("shortening the wait changed the remaining originals")

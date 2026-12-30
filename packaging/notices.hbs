@@ -1,0 +1,21 @@
+{{#each licenses}}
+{{{name}}}
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{#if (and (eq id "MIT") (not source_path))}}
+{{! cargo-about groups these crates under a generic MIT template. }}
+{{#each used_by}}
+{{#if (eq crate.name "chrono")}}
+chrono: Copyright (c) 2014--2026, Kang Seonghoon and contributors.
+{{/if}}
+{{#if (eq crate.name "redact-secret")}}
+redact-secret: Copyright (c) 2026 Omiologic
+{{/if}}
+{{/each}}
+See LICENSE in this directory for the MIT terms and the yapstash copyright.
+{{else}}
+{{{text}}}
+{{/if}}
+{{/each}}
