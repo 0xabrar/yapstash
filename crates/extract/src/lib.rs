@@ -5,6 +5,9 @@
 //!
 //! [`example`] is the smallest complete module. Start from it.
 
+mod claude;
+mod claude_records;
+mod claude_repeat;
 mod codex;
 pub mod database;
 pub mod example;
@@ -12,8 +15,11 @@ mod link;
 mod logs;
 pub mod record;
 mod tools;
+mod unique;
 mod unknown;
 
+pub use claude::claude_project_matches;
+pub use claude_repeat::verified_claude_repeat;
 pub use codex::{codex_header, codex_revision, current_rollouts, guardian_reviews};
 pub use logs::{CUT_OFF, DAMAGED};
 
@@ -223,7 +229,7 @@ pub fn invalidate_cursor(cursor: &str) -> String {
 }
 
 pub fn open(home: &Path) -> Result<Vec<Box<dyn Originals>>> {
-    let all = [codex::open(home)?];
+    let all = [claude::open(home)?, codex::open(home)?];
     Ok(all.into_iter().flatten().collect())
 }
 
