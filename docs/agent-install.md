@@ -24,22 +24,33 @@ Run these checks. They change nothing.
 | Check for | How |
 |---|---|
 | Linux | `uname -s` prints `Linux`. If it prints anything else, stop. yapstash runs only on Linux. |
-| Build tools | `cargo --version` and `cc --version` work |
+| Linux package | Check `uname -m`, `/etc/os-release` and [available packages](setup.md#linux-package). |
 | T3 Code | `~/.t3/userdata/statev2.sqlite` exists |
 | Claude Code | `~/.claude/projects` exists |
 | Codex | `~/.codex/sessions` exists |
 | OpenCode | `~/.local/share/opencode/opencode.db` exists |
-| An earlier setup | `~/.local/share/chats/chats.db` exists, or `which -a yapstash logtrim` finds a program |
-| Free disk space | `df -h ~` shows at least 1 GB. The build needs about that much, and step 2 frees it again. |
+| Installed commands | `type -a yapstash logtrim` and each program's `--version` |
+| An earlier setup | Check for `~/.local/share/chats/chats.db`, settings, an MCP registration or a daily job. |
 
 If T3 Code is missing, explain that the archive needs T3 Code threads and stop.
 
 For an existing setup, keep the settings, search method, schedule, and deletion choice. Show the user the [update plan](#update-yapstash) and wait for approval. Follow that plan instead of repeating setup.
 
-For a new setup, tell the user:
+For a new setup, reuse an installed pair of matching versions. If one command is missing, versions differ or multiple installs compete, show the paths and ask how to resolve it first.
+
+If neither command is installed, ask **“How would you like to install yapstash?”** and wait for the answer before showing the plan.
+
+- **Install a prebuilt Linux package.** You run one administrator command. Both programs go in `/usr/bin`. No compiler needed.
+- **Build from source.** The agent builds both programs in your account and installs them in `~/.local/bin`. This needs Git, Rust, a C compiler and about 1 GB of free space.
+
+Name the matching package and version in the question. If it's a pre-release, label it **pre-release**. If no package matches the system, explain why and ask whether to build from source. Never switch methods without asking.
+
+For a source build, check `git`, `cargo`, `cc` and free space with `df -h ~`. Include any missing tools in the plan.
+
+Tell the user:
 
 - which apps you found
-- that you will build two programs from this source and install them in `~/.local/bin`
+- which install you will use and where the two commands will live
 - that `logtrim` will save the user's chats in `~/.local/share/chats/chats.db`, which isn't encrypted
 - where you would add the MCP server and the skill
 - how you will schedule the daily run
@@ -53,7 +64,13 @@ Then ask the user two questions, and wait for the answers:
    - **Both.**
 2. Is the plan OK?
 
-## 2. Build and install the programs
+## 2. Install the programs
+
+For a first setup with both commands already installed, skip to [Check the commands](#check-the-commands).
+
+**Package.** Download the matching package and `SHA256SUMS` from the same release. [Check the file](setup.md#linux-package) and stop if verification fails. Give the user the install command with the file's absolute path and wait for them to run it. Then [check the commands](#check-the-commands).
+
+### Build from source
 
 If Rust is missing, ask the user before you install it from [rustup.rs](https://rustup.rs).
 
@@ -69,7 +86,9 @@ cargo clean
 
 If Cargo says that a program `already exists in destination`, something else put it there. Don't add `--force`, because it replaces that file. Show the user what it is with `ls -l`, and ask what to do.
 
-Check that `~/.local/bin/yapstash --version` and `~/.local/bin/logtrim --version` work. In a new shell, run `command -v yapstash logtrim`. If either path is missing or points elsewhere, ask before adding this line to the shell's startup file.
+### Check the commands
+
+In a new shell, check `command -v yapstash`, `command -v logtrim`, `yapstash --version` and `logtrim --version`. Verify both resolve to the selected install and versions match before continuing. Use those full paths for the MCP server, sandbox rule and daily run. For a source build missing from PATH, ask before adding this line to the shell's startup file.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -105,7 +124,7 @@ If there is already a server named `yapstash`, ask the user before you replace i
 
 ### Skill
 
-Add the skill to the folder where each app looks for skills:
+Set `skill` to `/usr/share/yapstash/skill` for packages or the full path to `.agents/skills/yapstash` in the source checkout for Cargo. If the checkout is missing, use the source archive for the installed version. Add the skill to each app's folder:
 
 | App | Folder |
 |---|---|
@@ -114,16 +133,19 @@ Add the skill to the folder where each app looks for skills:
 
 If either folder already exists, compare it with the new skill, and ask the user before you replace it.
 
-- If the user has both apps, copy the skill once and link to the copy:
+- For Codex, copy the contents into the named folder. For Claude Code alone, use `~/.claude/skills/yapstash` as the destination instead.
 
   ```sh
-  mkdir -p ~/.agents/skills ~/.claude/skills
-  cp -r .agents/skills/yapstash ~/.agents/skills/
-  ln -s ~/.agents/skills/yapstash ~/.claude/skills/yapstash
+  mkdir -p ~/.agents/skills/yapstash
+  cp -r "${skill:?Set the skill path first}/." ~/.agents/skills/yapstash/
   ```
 
-- If the user has only Claude Code, copy the skill into `~/.claude/skills/` and don't make a link.
-- If the user doesn't have Claude Code, leave out the link.
+- If the user has both apps, link Claude Code to the Codex copy once. Keep a correct existing link. If the destination already exists, check it with the user before changing it.
+
+  ```sh
+  mkdir -p ~/.claude/skills
+  ln -sT ~/.agents/skills/yapstash ~/.claude/skills/yapstash
+  ```
 
 ### If an agent runs commands in a sandbox
 
@@ -133,18 +155,18 @@ Only the skill needs this. The sandbox must let the agent do three things:
 - read `~/.local/share/chats`
 - open a local Unix socket
 
-For Codex, add a rule in `~/.codex/rules/`. The rule allows the full path of `yapstash`, such as `/home/NAME/.local/bin/yapstash`, followed by `search` or `read`. Show the user the rule before you add it.
+For Codex, add a rule in `~/.codex/rules/`. The rule allows the full path from step 2, such as `/usr/bin/yapstash`, followed by `search` or `read`. Show the user the rule before you add it.
 
 ## 4. Schedule a daily run
 
-Schedule `logtrim sync` without `--delete`, so that it only saves. Choose one of these ways.
+Schedule `logtrim sync` without `--delete`, so that it only saves. The examples below use the package path. For Cargo, substitute the full path to `logtrim` from step 2. Choose one of these ways.
 
 ### With T3 Code
 
 Create a daily automation with this prompt. T3 Code must be open at the scheduled time.
 
 ```text
-Run `nice -n 19 ~/.local/bin/logtrim sync` and report what it printed in a few lines. Change nothing else.
+Run `nice -n 19 /usr/bin/logtrim sync` and report what it printed in a few lines. Change nothing else.
 ```
 
 ### With systemd
@@ -156,7 +178,7 @@ If the user doesn't want to use a T3 Code automation, create these two files:
 [Service]
 Type=oneshot
 Nice=19
-ExecStart=%h/.local/bin/logtrim sync
+ExecStart=/usr/bin/logtrim sync
 ```
 
 ```ini
@@ -241,10 +263,10 @@ Finish by telling the user:
 ## Update yapstash
 
 1. Pause the daily run. Before replacing either program, run `logtrim config show` and record the settings path, exclusions and retention periods.
-2. Run `git pull` in the cloned folder. If there is no clone, follow the [clone instructions](#2-build-and-install-the-programs).
-3. Follow the [build instructions](#2-build-and-install-the-programs) from the first `cargo install` command.
+2. Keep the same installation method. For packages, follow the [package instructions](#2-install-the-programs) for the new release, including verification. For source, run `git pull` in the checkout or clone it if missing, then repeat the [build](#build-from-source) starting at the first `cargo install` command.
+3. [Check both commands](#check-the-commands) and confirm the daily job uses the updated path.
 4. Run `logtrim config show` again. If the settings path changed, copy the previous file to the new path without overwriting an existing file. The default is `~/.config/yapstash/config.toml`. Run `logtrim config show` to verify the exclusions and retention periods match. Without a settings file, cleanup uses the default waits and excludes no projects.
-5. Point the user's MCP server, skill and sandbox rule at `yapstash` wherever they use them. Replace any bare `--delete` with the approved mode. If the choice is unclear, ask before resuming deletion. Verify a saved search and preview the updated command with `--report` before resuming the daily run.
+5. Check the MCP server and sandbox rule paths. If the user installed the [skill](#skill), compare the copy with the updated one and ask before replacing it. Replace any bare `--delete` with the approved mode. If the choice is unclear, ask before resuming deletion. Verify a saved search and preview the updated command with `--report` before resuming the daily run.
 6. If the search program changed names, Cargo may have kept the previous binary. Once the new setup works, remove obsolete server registrations, skills, rules and the old binary as agreed in the update plan. Keep the archive and any settings backups.
 
 If `logtrim` says that an older version made the database, it changes nothing. Keep `~/.local/share/chats`, because it can have the only copy of a chat, and ask the user what to do.
@@ -252,7 +274,7 @@ If `logtrim` says that an older version made the database, it changes nothing. K
 ## Remove yapstash
 
 1. Turn off the daily run.
-2. Run `cargo uninstall --root "$HOME/.local" yapstash logtrim`.
+2. For packages, have the user remove `yapstash` with the same package manager. For source, run `cargo uninstall --root "$HOME/.local" yapstash logtrim`.
 3. Remove the `yapstash` MCP server, the `yapstash` skill folders, and any sandbox rule for `yapstash`, wherever you added them.
 
 Keep `~/.local/share/chats` unless the user asks you to delete it. It has the only copy of every chat whose originals `logtrim` deleted.

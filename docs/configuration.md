@@ -105,7 +105,7 @@ Days are whole numbers from 1 up. If the file has a mistake or a setting that do
 
 | What | Where |
 |---|---|
-| Programs | `~/.local/bin/yapstash` and `~/.local/bin/logtrim` |
+| Programs | `yapstash` and `logtrim` in `/usr/bin` (package) or `~/.local/bin` (source) |
 | Settings | `~/.config/yapstash/config.toml` |
 | Saved chats and their word index | `~/.local/share/chats/chats.db` |
 

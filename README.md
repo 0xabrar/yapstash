@@ -27,29 +27,20 @@ Agents perform best when you give them [the full context](https://hatchery.build
 Paste this into T3 Code:
 
 ```text
-Set up yapstash on this computer by following docs/agent-install.md in
-https://github.com/0xabrar/yapstash.
+Set up yapstash by following docs/agent-install.md in https://github.com/0xabrar/yapstash.
 Read the whole file first. Tell me what you will change, then wait for my OK.
 Don't turn on deletion unless I say yes to it separately.
 ```
 
-Your agent installs yapstash and schedules it to run every day with a T3 Code automation. It asks you [which providers to include](docs/configuration.md#choose-which-providers-and-projects-to-include) out of Claude Code, Codex, and OpenCode. It also asks whether your agents should search through an MCP server, a skill, or both.
+Your agent asks how to install yapstash, [which providers to include](docs/configuration.md#choose-which-providers-and-projects-to-include), and whether to use an MCP server, a skill, or both for search. It schedules daily saves in T3 Code.
 
-To set up yapstash yourself instead, follow [Set up by hand](docs/setup.md).
+Prefer to do it yourself? [Install a Linux package](docs/setup.md#linux-package) or [build from source](docs/setup.md#build-from-source).
 
 ## Use the command line
 
-**Updating an existing installation?** Pause daily cleanup and follow the [update steps](docs/agent-install.md#update-yapstash) to preserve your project exclusions and retention periods.
+**Already saving chats?** Before upgrading, pause daily cleanup and follow the [update steps](docs/agent-install.md#update-yapstash) to preserve your project exclusions and retention periods.
 
-You can also run everything yourself. With [Rust](https://rustup.rs) and a C compiler installed:
-
-```sh
-cargo install --locked --root "$HOME/.local" --git https://github.com/0xabrar/yapstash yapstash logtrim
-```
-
-Cargo puts both programs in `~/.local/bin`. If your shell can't find them, see [the install notes](docs/setup.md#install).
-
-You now have two commands. `logtrim` saves your chats and deletes old logs:
+Both installs give you two commands. `logtrim` saves your chats and deletes old logs:
 
 ```sh
 logtrim sync            # save new messages

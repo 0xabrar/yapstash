@@ -4,9 +4,27 @@ The [message in the README](../README.md#set-up-yapstash) has your agent do all 
 
 ## Install
 
-Already have an installation? Follow the [update steps](agent-install.md#update-yapstash) to preserve your cleanup settings.
+Already saving chats? Follow the [update steps](agent-install.md#update-yapstash) to preserve your cleanup settings. If you just installed both commands, skip to [Save your chats](#save-your-chats).
 
-You need Linux, [Rust](https://rustup.rs), and a C compiler.
+Choose one way to install both commands. Neither starts a service or changes your chats.
+
+### Linux package
+
+On x86-64 Linux, download the package for your distribution and `SHA256SUMS` from the same [GitHub release](https://github.com/0xabrar/yapstash/releases).
+
+In the download folder, run `sha256sum --ignore-missing -c SHA256SUMS`. If your file says `OK`, run the matching command with its filename.
+
+```sh
+sudo apt install ./yapstash_0.1.0-1_amd64.deb          # Debian or Ubuntu
+sudo dnf install ./yapstash-0.1.0-1.x86_64.rpm         # Fedora
+sudo pacman -U ./yapstash-0.1.0-1-x86_64.pkg.tar.zst # Arch
+```
+
+The package installs both commands in `/usr/bin`. Continue with [Save your chats](#save-your-chats) as your regular user.
+
+### Build from source
+
+You need Linux, Git, [Rust](https://rustup.rs), and a C compiler.
 
 ```sh
 git clone https://github.com/0xabrar/yapstash
@@ -23,9 +41,13 @@ export PATH="$HOME/.local/bin:$PATH"
 
 If Cargo says that a program `already exists in destination`, look at what is there first. Don't add `--force`, because it replaces that file.
 
-Save your chats, which can take several minutes the first time:
+### Save your chats
+
+Check that both commands point to the installation you chose. The first sync can take several minutes.
 
 ```sh
+command -v yapstash
+command -v logtrim
 logtrim sync
 ```
 
@@ -38,33 +60,36 @@ Choose the MCP server, the skill, or both. They search the same chats.
 Paste this into T3 Code. It adds the server for all your agents there:
 
 ```text
-Add an MCP server named yapstash to T3 Code. Its command is the full path of
-`~/.local/bin/yapstash`, and its only argument is `mcp`.
+Add an MCP server named yapstash to T3 Code. Use the full path from
+`command -v yapstash` as its command and `mcp` as its only argument.
 ```
 
 To use the server in Claude Code or Codex outside T3 Code, run one of these:
 
 ```sh
-claude mcp add --scope user yapstash -- ~/.local/bin/yapstash mcp
-codex mcp add yapstash -- ~/.local/bin/yapstash mcp
+claude mcp add --scope user yapstash -- "$(command -v yapstash)" mcp
+codex mcp add yapstash -- "$(command -v yapstash)" mcp
 ```
 
 ### Skill
 
+If you already have the skill, check it before replacing it. For a package install, run `skill=/usr/share/yapstash/skill`. For a source build, run `skill="$PWD/.agents/skills/yapstash"` from the cloned repository. Then run:
+
 ```sh
-mkdir -p ~/.agents/skills ~/.claude/skills
-cp -r .agents/skills/yapstash ~/.agents/skills/
-ln -s ~/.agents/skills/yapstash ~/.claude/skills/
+mkdir -p ~/.agents/skills/yapstash
+cp -r "${skill:?Set the skill path first}/." ~/.agents/skills/yapstash/
+mkdir -p ~/.claude/skills
+ln -sT ~/.agents/skills/yapstash ~/.claude/skills/yapstash
 ```
 
-With the skill, agents run `yapstash` as a command. Codex runs commands in a sandbox, so it also needs [a rule that allows it](agent-install.md#if-an-agent-runs-commands-in-a-sandbox).
+The last two lines are for Claude Code. Skip them if the link already exists. With the skill, agents run `yapstash` as a command. Codex runs commands in a sandbox, so it also needs [a rule that allows it](agent-install.md#if-an-agent-runs-commands-in-a-sandbox).
 
 ## Run yapstash every day
 
-To save your chats every day, create a daily automation in T3 Code with this prompt:
+To save your chats every day, create a daily automation in T3 Code with this prompt. For a source build, replace `/usr/bin/logtrim` with the full path from `command -v logtrim`.
 
 ```text
-Run `nice -n 19 ~/.local/bin/logtrim sync` and report what it printed in a few lines. Change nothing else.
+Run `nice -n 19 /usr/bin/logtrim sync` and report what it printed in a few lines. Change nothing else.
 ```
 
 To schedule the daily run without T3 Code, use [a systemd timer](agent-install.md#with-systemd).
