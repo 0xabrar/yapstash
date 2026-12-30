@@ -1,0 +1,24 @@
+[package]
+name = "yapstash"
+version.workspace = true
+edition = "2021"
+license = "MIT"
+description = "Searches and reads past chats. Never writes to the store"
+
+[dependencies]
+store = { path = "../store", default-features = false }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+regex.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+extract.workspace = true
+store = { path = "../store", features = ["write"] }
+tempfile.workspace = true
+zstd.workspace = true
