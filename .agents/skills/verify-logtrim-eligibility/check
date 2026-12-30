@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Check LogTrim's retention policy against an elapsed-time model and real CLI runs."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONTROL = HERE.parent / "verify-yapstash/control-yapstash"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(CONTROL.parent))
+import world
+
+DAY = timedelta(days=1)
+MS = timedelta(milliseconds=1)
+FAMILY = ("docker", "docker-delegate", "docker-notes")
+WAITING = "still within the retention period"
+OPEN = "not settled or archived in T3 Code"
+
+
+def model():
+    jar = HERE.parents[2] / "target/tla2tools-1.7.4.jar"
+    digest = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+    cases = {"": None, "backdate": "NeverEarly", "no activity": "NeverEarly",
+             "old wait": "NeverEarly", "no holds": "NeverEarly",
+             "parent only": "NeverEarly", "ignore open": "NeverEarly",
+             "one day late": "RecognizeDue"}
+    evidence = Path(tempfile.mkdtemp(prefix="eligibility-", dir=os.getenv("PROJECT_TMP") or None)).resolve()
+    print("model evidence", evidence, flush=True)
+    if not jar.is_file():
+        url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            sys.exit("Unexpected TLC download")
+        jar.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=jar.parent) as tmp:
+            part = Path(tmp) / jar.name
+            part.write_bytes(data)
+            part.replace(jar)
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != digest:
+        sys.exit(f"Unexpected TLC jar at {jar}")
+    cfg = (HERE / "Eligibility.cfg").read_text()
+    with tempfile.TemporaryDirectory(dir=evidence) as tmp:
+        folder = Path(tmp)
+        (folder / "Eligibility.tla").write_bytes((HERE / "Eligibility.tla").read_bytes())
+        for broken, rule in cases.items():
+            (folder / "Eligibility.cfg").write_text(cfg.replace('Broken = ""', f'Broken = "{broken}"'))
+            result = subprocess.run([os.getenv("JAVA") or "java", f"-Djava.io.tmpdir={folder}",
+                                     "-Xmx512m", "-cp", jar,
+                                     "tlc2.TLC", "-workers", "1", "Eligibility"],
+                                    cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            log = evidence / ((broken or "baseline").replace(" ", "-") + ".txt")
+            log.write_text(result.stdout)
+            if rule and result.returncode and f"Invariant {rule} is violated" in result.stdout:
+                print(f"Detected {broken} with {rule}")
+            elif not rule and result.returncode == 0 and "No error has been found" in result.stdout:
+                print(next(s for s in reversed(result.stdout.splitlines()) if "distinct states found" in s))
+            else:
+                sys.exit(f"Unexpected model result in {log}\n{result.stdout[-1200:]}")
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+class Run:
+    def __init__(self, run, home, evidence):
+        self.id = run
+        self.home = home
+        self.evidence = evidence
+        self.db = home / world.T3_DB
+        self.start = datetime.now(timezone.utc).replace(microsecond=0) - 8 * DAY
+
+    def note(self, line):
+        with (self.evidence / "steps.txt").open("a") as out:
+            print(line, file=out)
+
+    def call(self, action, *args):
+        cmd = [CONTROL, action, "--run", self.id, *args]
+        result = subprocess.run(cmd, text=True, capture_output=True)
+        self.note(f"{action} {args!r} -> {result.returncode}\n{result.stdout}{result.stderr}")
+        require(result.returncode == 0, f"{cmd} failed\n{result.stdout}{result.stderr}")
+        return result.stdout.partition("--- evidence ")[0]
+
+    def fixture(self, sql, *values, database=world.T3_DB):
+        self.note(f"{database} fixture: {sql} {values!r}")
+        with sqlite3.connect(f"{(self.home / database).as_uri()}?mode=rw", uri=True) as conn:
+            require(conn.execute(sql, values).rowcount == 1, "Expected one fixture change")
+
+    def change(self, thread="docker", **fields):
+        self.call("t3-set", thread, json.dumps(fields))
+
+    def settle(self, at, thread="docker"):
+        self.change(thread, settledAt=world.iso(at), settledOverride="settled", unsettledAt=None)
+
+    def settings(self, days=None):
+        text = "[maintenance]\ncompact_opencode = false"
+        if days is not None:
+            text += f"\n[cleanup]\nretention_days = {days}"
+        self.call("settings", text)
+        self.days = days or 7
+
+    def check(self, label, when, reason=None, override=None, *, reopen_after_preview=False):
+        print(f"  {label} at {world.iso(when)}: {reason or 'due'}", flush=True)
+        args = ["--now", world.iso(when)]
+        if override:
+            args.extend(["--retention-days", str(override)])
+        policy = f"Retention in days: finished chats {override or self.days},"
+        before = self.call("originals", "--label", label + "-before")
+        for id in FAMILY:
+            require(f"t3        {id}  there" in before, f"Missing live {id}")
+        self.call("run", "--", "logtrim", "sync")
+        archive = self.home / ".local/share/chats/chats.db"
+        saved = archive.read_bytes()
+        preview = self.call("run", "--t3", "--", "logtrim", "sync", "--report", "--delete", "providers-and-t3", "--stays", *args)
+        require(policy in preview and f"{0 if reason else 3} chats would be deleted" in preview, preview)
+        if reason:
+            require(f"\t{reason}\tHomelab\tFix Docker on the laptop" in preview, preview)
+        require(("would be archived in Codex" in preview) == (reason is None), preview)
+        require("thread.delete " not in preview and archive.read_bytes() == saved, "Preview wrote data")
+        require(self.call("originals", "--label", label + "-preview") == before,
+                "Save or preview changed originals")
+        if reopen_after_preview:
+            self.change(unsettledAt=world.iso(when), settledOverride=None, settledAt=None)
+            reason = OPEN
+            print("    reopened before deletion, expect a hold", flush=True)
+        action = self.call("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3", *args)
+        after = self.call("originals", "--label", label + "-after")
+        require(policy in action and f"{0 if reason else 3} chats were deleted" in action, action)
+        requests = re.findall(r"^thread.delete (.+)$", action, re.M)
+        require(requests == ([] if reason else ["docker"]), action)
+        archives = re.findall(r"^codex archive (.+)$", action, re.M)
+        require(archives == ([] if reason else [world.DELEGATE]), action)
+        if reason:
+            held = 4 if reason == OPEN else 3
+            require(re.search(rf"^\s*{held}  {re.escape(reason)}$", action, re.M), action)
+            require(before == after, f"{label}: protected originals changed")
+            require(not re.search(r"^(codex delete|opencode session delete)", action, re.M), action)
+            return
+        require(action.index("codex archive ") < action.index("t3 received thread.delete docker")
+                < action.index("codex delete "), action)
+        expected = []
+        for line in before.splitlines():
+            kind, name = line.split()[:2]
+            if kind == "file" and (world.DOCKER in name or world.DELEGATE in name):
+                continue
+            if (kind, name) in (("codex", world.DELEGATE), ("opencode", "ses_docker")):
+                continue
+            if kind == "t3" and name in FAMILY:
+                line = line.replace("  there  ", "  deleted  ")
+            expected.append(line)
+        require(after.splitlines() == expected, f"{label}: unexpected survivors\n{after}")
+        found = self.call("run", "--", "yapstash", "search", "docker", "--kind", "all")
+        for id in FAMILY:
+            require(f"[t3:{id}." in found, found)
+
+    def boundary(self, due):
+        self.check("one-ms-early", due - MS, WAITING)
+        self.check("deadline", due)
+
+
+def retention(run):
+    start = run.start
+    run.settle(start)
+    run.check("default", start + 7 * DAY - MS, WAITING)
+    run.settings(30)
+    run.check("extended", start + 7 * DAY, WAITING)
+    run.boundary(start + 30 * DAY)
+
+
+def override(run):
+    start = run.start
+    run.settle(start)
+    run.settings(30)
+    run.check("override-early", start + 8 * DAY - MS, WAITING, override=8)
+    run.check("still-extended", start + 8 * DAY, WAITING)
+    run.check("override-due", start + 8 * DAY, override=8)
+
+
+def reopen(run):
+    start = run.start
+    run.settle(start)
+    run.check("first-settlement", start + 7 * DAY - MS, WAITING)
+    run.check("stale-preview", start + 7 * DAY, reopen_after_preview=True)
+    run.check("reopened", start + 8 * DAY, OPEN)
+    run.change(settledAt=world.iso(start + 7 * DAY), settledOverride="settled")
+    run.check("tied-reopen", start + 14 * DAY, OPEN)
+    run.settle(start + 15 * DAY)
+    run.boundary(start + 22 * DAY)
+
+
+def automatic(run):
+    run.settle(run.start)
+    accepted = run.start + 4 * DAY
+    run.fixture("INSERT INTO orchestration_command_receipts VALUES "
+                "('auto', 'thread', 'docker', 'thread.auto-settle', ?, 'accepted')", world.iso(accepted))
+    run.boundary(accepted + 7 * DAY)
+
+
+def archive(run):
+    run.change(settledAt=None, settledOverride=None, pinnedAt=world.iso(run.start))
+
+    def set_archive(at):
+        run.fixture("UPDATE orchestration_v2_projection_threads SET archived_at=? WHERE thread_id='docker'", at)
+        run.change(archivedAt=at)
+
+    set_archive(world.iso(run.start))
+    run.check("archived", run.start + 7 * DAY - MS, WAITING)
+    set_archive(None)
+    run.check("unarchived", run.start + 7 * DAY, "pinned")
+    run.change(pinnedAt=None)
+    run.check("unarchived-unpinned", run.start + 7 * DAY, OPEN)
+    set_archive(world.iso(run.start + 8 * DAY))
+    run.boundary(run.start + 15 * DAY)
+
+
+def family(run):
+    run.settle(run.start)
+    run.settle(run.start + 6 * DAY, "docker-delegate")
+    run.check("parent-due", run.start + 7 * DAY, WAITING)
+    run.boundary(run.start + 13 * DAY)
+
+
+def activity(run):
+    run.settle(run.start)
+    run.call("say", "t3:docker", "Another detail about the laptop.")
+    with sqlite3.connect(f"{run.db.as_uri()}?mode=ro", uri=True) as conn:
+        stamp, = conn.execute("SELECT max(created_at) FROM orchestration_v2_projection_messages "
+                              "WHERE thread_id='docker'").fetchone()
+    latest = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    require(latest > run.start + 7 * DAY, "Missing late message")
+    run.boundary(latest + 7 * DAY)
+
+
+def provider(run):
+    run.settle(run.start)
+    run.call("say", "claude:" + world.DOCKER, "Providerledger")
+    path = world.claude_path(run.home, world.DOCKER)
+    last = json.loads(path.read_text().splitlines()[-1])
+    latest = datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00"))
+    require(latest > run.start + 7 * DAY, "Missing late provider message")
+    run.boundary(latest + 7 * DAY)
+    found = run.call("run", "--", "yapstash", "search", "Providerledger", "--kind", "all", "--json")
+    data = json.loads(found.split("--- stdout\n", 1)[1].split("--- stderr", 1)[0])
+    require(data["complete"] and data["message_count"] == 0 and "unreadable_records" not in data
+            and "missing_parts" not in data, found)
+
+
+def imported(run):
+    run.settle(run.start)
+    run.change(historyOrigin="v1_import", lastVisitedAt=None)
+    due = run.start + 7 * DAY
+    run.check("unvisited", due, OPEN)
+    run.change(lastVisitedAt=world.iso(due))
+    run.check("visited", due)
+
+
+def holds(run):
+    due = run.start + 7 * DAY
+    run.settle(run.start)
+    for field, value, reason in [
+        ("pinnedAt", world.iso(due), "pinned"),
+        ("snoozedUntil", world.iso(due + DAY), "snoozed"),
+        ("pullRequests", [{"url": "https://example.invalid/pr/1", "snapshot": {"state": "open"}}],
+         "has an open pull request"),
+        ("linkedPullRequest", {"url": "https://example.invalid/pr/2"}, "has an open pull request"),
+    ]:
+        run.change("docker-notes", **{field: value})
+        run.check(field, due, reason)
+        run.change("docker-notes", **{field: None})
+    run.change(snoozedUntil=world.iso(due - MS))
+    run.check("expired-snooze-still-set", due, "snoozed")
+    run.change(snoozedUntil=None)
+    pin = "UPDATE threads SET is_pinned = ? WHERE id = ?"
+    run.fixture(pin, 1, world.DELEGATE, database=world.CODEX_DB)
+    run.check("codex-pin", due, "pinned")
+    run.fixture(pin, 0, world.DELEGATE, database=world.CODEX_DB)
+    lock = run.home / ".codex/thread-writer-locks" / f"{world.DELEGATE}.lock"
+    lock.parent.mkdir(exist_ok=True)
+    run.note(f"Simulate an open Codex session with {lock.name}")
+    lock.touch(exist_ok=False)
+    run.check("codex-open", due, "still open in Claude or Codex")
+    lock.unlink()
+    run.note("Closed the simulated Codex session")
+    run.fixture("INSERT INTO scheduled_tasks VALUES ('docker', 1, 'existing_thread')")
+    run.check("scheduled", due, "has a schedule")
+    run.fixture("UPDATE scheduled_tasks SET enabled=0 WHERE thread_id='docker'")
+    run.fixture("INSERT INTO orchestration_v2_projection_runs (thread_id, status) VALUES ('docker', 'running')")
+    run.check("running", due, "something is still running")
+    run.fixture("UPDATE orchestration_v2_projection_runs SET status='completed' WHERE thread_id='docker'")
+    run.check("released", due)
+
+
+def drive(case):
+    start = subprocess.check_output([CONTROL, "launch"], text=True)
+    fields = dict(line.split(None, 1) for line in start.splitlines() if line.strip())
+    run = Run(fields["run"], Path(fields["home"]), Path(fields["evidence"]))
+    print(case.__name__, run.evidence, flush=True)
+    try:
+        run.evidence.mkdir(parents=True, exist_ok=True)
+        run.note(start)
+        run.call("doctor")
+        require(run.home.parent.name == run.id and run.db.resolve() == run.db and run.db.is_file(),
+                "Expected a fresh isolated T3 database")
+        run.fixture("INSERT INTO local_thread_catalog VALUES ('local', ?, 0)",
+                    world.DELEGATE, database=world.CODEX_LIST)
+        run.settings()
+        case(run)
+    finally:
+        subprocess.run([CONTROL, "cleanup", "--run", run.id], check=True)
+    require(not run.home.parent.exists() and (run.evidence / "steps.txt").is_file()
+            and any(run.evidence.glob("*-yapstash-search-docker.txt")), "Check cleanup and evidence")
+
+
+if __name__ == "__main__":
+    cases = {f.__name__: f for f in (retention, override, reopen, automatic, archive, imported,
+                                     family, activity, provider, holds)}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", nargs="?", choices=["all", "model", *cases], default="all")
+    choice = parser.parse_args().case
+    if choice in ("all", "model"):
+        model()
+    for name, case in cases.items():
+        if choice in ("all", name):
+            drive(case)
+    print("Eligibility checks passed:", choice)

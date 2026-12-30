@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Model and replay archive integrity. Check the last committed T3 transcript and changed provider logs."""
+
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+CONTROL = HERE.parent / "verify-yapstash/control-yapstash"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(CONTROL.parent))
+import world
+
+
+class ArchiveMismatch(Exception):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def model(out):
+    jar = ROOT / "target/tla2tools-1.7.4.jar"
+    sha = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+    if not jar.exists():
+        url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read()
+        require(hashlib.sha256(data).hexdigest() == sha, "Unexpected download")
+        jar.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=jar.parent) as tmp:
+            copy = Path(tmp) / jar.name
+            copy.write_bytes(data)
+            copy.replace(jar)
+    require(hashlib.sha256(jar.read_bytes()).hexdigest() == sha, "Unexpected TLC jar")
+    cfg = (HERE / "Archive.cfg").read_text()
+    for fault in ("none", "provider", "count", "reread", "text", "twice", "torn", "skip", "stale"):
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            folder = Path(tmp)
+            (folder / "Archive.tla").write_bytes((HERE / "Archive.tla").read_bytes())
+            (folder / "Archive.cfg").write_text(cfg.replace('"none"', f'"{fault}"'))
+            result = subprocess.run(
+                [os.getenv("JAVA") or "java", f"-Djava.io.tmpdir={folder}", "-Xmx512m",
+                 "-cp", jar, "tlc2.TLC", "-workers", "1", "Archive"],
+                cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        log = out / f"{fault}.txt"
+        log.write_text(result.stdout)
+        if fault == "none":
+            require(result.returncode == 0 and "No error has been found" in result.stdout,
+                    f"Reference policy failed. See {log}")
+            print(next(s for s in reversed(result.stdout.splitlines()) if "distinct states found" in s))
+        else:
+            rule = {"twice": "ExactlyOnce", "stale": "Current", "provider": "Current",
+                    "reread": "Current"}.get(fault, "Readable")
+            require(result.returncode != 0 and f"Invariant {rule} is violated" in result.stdout,
+                    f"Expected {rule} counterexample for {fault}. See {log}")
+            print(f"Detected {fault} with {rule}")
+
+
+def crash(out):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "store", "--test", "store",
+         "a_killed_save_is_all_or_nothing", "--", "--exact"], cwd=ROOT,
+        env=dict(os.environ, TMPDIR=str(out)), stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True)
+    log = out / "crash.txt"
+    log.write_text(result.stdout)
+    require(result.returncode == 0 and "1 passed" in result.stdout, f"See {log}")
+
+
+class Run:
+    def __init__(self, fields, out):
+        self.id = fields["run"]
+        self.home = Path(fields["home"])
+        self.archive = self.home / ".local/share/chats/chats.db"
+        self.log = out / "steps.txt"
+        self.losses = []
+
+    def note(self, text):
+        with self.log.open("a") as f:
+            print(text, file=f)
+
+    def compare(self, condition, problem):
+        if not condition:
+            self.note("MISMATCH " + problem)
+            self.losses.append(problem)
+
+    def call(self, action, *args, code=0):
+        result = subprocess.run([CONTROL, action, "--run", self.id, *args],
+                                text=True, capture_output=True)
+        self.note(f"{action} {args!r} => {result.returncode}\n{result.stdout}{result.stderr}")
+        require(result.returncode == code,
+                f"{action} {args!r} expected exit {code}. See {self.log}")
+        if code:
+            self.call("doctor")
+        return result.stdout
+
+    def sync(self, code=0):
+        return self.call("run", "--", "logtrim", "sync", code=code)
+
+    def rows(self, *args):
+        output = self.call("run", "--", "yapstash", *args, "--json")
+        data = json.loads(output.split("--- stdout\n", 1)[1].split("--- stderr", 1)[0])
+        require(data["complete"] and not data["not_read"] and not data["unavailable"]
+                and not data.get("next_cursor") and "unreadable_records" not in data
+                and "missing_parts" not in data, f"Incomplete or damaged result for {args}. See {self.log}")
+        return data["results"]
+
+    def expect(self, word, count=1):
+        rows = self.rows("search", word, "--kind", "all")
+        ranked = self.rows("search", "--words", word, "--kind", "all")
+        self.compare(len(ranked) == int(count > 0), f"Unexpected --words result for {word}: {ranked}")
+        refs = [r["ref"] for r in rows]
+        self.compare(len(set(refs)) == len(rows), f"Duplicate reference for {word}")
+        self.compare(len(rows) == count, f"{word}: wanted {count}, found {len(rows)}")
+        for ref in refs:
+            read = self.rows("read", ref)
+            self.compare(any(r["ref"] == ref and word in r["text"] for r in read),
+                         f"Read disagrees with search for {ref}")
+
+    def snapshot(self, thread):
+        with closing(sqlite3.connect(self.archive.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT entry_count,gone_at FROM sources s JOIN chats c ON c.id=s.chat_id "
+                             "WHERE s.store='t3' AND s.id=?", (thread,)).fetchone()
+        require(row, f"No saved T3 source {thread}")
+        self.note(f"{thread} (entries, gone at) = {row}")
+        return row
+
+    def checkpoint(self, store, session):
+        with closing(sqlite3.connect(self.archive.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT read_up_to,entry_count FROM sources s JOIN chats c ON c.id=s.chat_id "
+                             "WHERE s.store=? AND s.id=? AND s.present=1", (store, session)).fetchone()
+        require(row and row[0], f"Missing checkpoint for {store}:{session}")
+        self.compare(row[1] == 0, f"Unexpected transcript for {store}:{session}")
+        self.note(f"{store}:{session} checkpoint {hashlib.sha256(row[0]).hexdigest()}")
+        return row[0]
+
+    def location(self, store, session):
+        with closing(sqlite3.connect(self.archive.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT ref FROM sources WHERE store=? AND id=? AND present=1",
+                             (store, session)).fetchone()
+        require(row, f"{store}:{session} is no longer tracked")
+        self.note(f"{store}:{session} location {row[0]}")
+        return Path(row[0])
+
+
+def claude(run):
+    path = world.claude_path(run.home, world.TERMINAL)
+    run.call("say", "claude:" + world.TERMINAL, "Juniperledger")
+    run.sync()
+    first = run.checkpoint("claude", world.TERMINAL)
+    require(run.location("claude", world.TERMINAL) == path, "Unexpected first location")
+    run.expect("Juniperledger", 0)
+    original = path.read_bytes()
+    other = path.parent.parent / "second" / path.name
+    other.parent.mkdir()
+    changed = original.replace(b"Juniperledger", b"Drizzleledger")
+    require(changed != original and len(changed) == len(original), "Invalid substitution")
+    other.write_bytes(changed)
+    for event in ("different copy", "only the different copy", "retry", "truncated", "broken line"):
+        run.note(event)
+        if event == "only the different copy":
+            path.rename(run.home / "offline")
+        if event == "truncated":
+            other.write_bytes(original.splitlines(keepends=True)[0])
+        if event == "broken line":
+            other.write_bytes(b'{"type": "us')
+        before = other.read_bytes()
+        run.sync()
+        run.compare(run.checkpoint("claude", world.TERMINAL) == first, f"Log text changed the archive: {event}")
+        require(other.read_bytes() == before, "Sync changed the log")
+        if not path.exists():
+            require(run.location("claude", world.TERMINAL) == other, "The remaining log isn't tracked")
+        run.expect("Juniperledger", 0)
+        run.expect("Drizzleledger", 0)
+
+
+def codex(run):
+    path, = (run.home / ".codex/sessions").rglob(f"*{world.EXEC}.jsonl")
+
+    def prompt(word, ordinal):
+        return {"type": "response_item", "ordinal": ordinal, "timestamp": world.iso(world.ago(2)),
+                "payload": {"type": "message", "role": "user", "id": f"turn-{ordinal}",
+                            "content": [{"type": "input_text", "text": word}]}}
+
+    world.lines(path, [prompt("Aspenledger", 3), prompt("Birchledger", 4)])
+    run.sync()
+    run.expect("Aspenledger", 0)
+    run.expect("Birchledger", 0)
+    first = run.checkpoint("codex", world.EXEC)
+    words = ("Aspenledger", "Birchledger", "Alderledger", "Cedarledger")
+    run.note("append one recorded rollback and a new prompt, and rewrite an earlier turn")
+    world.lines(path, [{"type": "event_msg", "ordinal": 5, "timestamp": world.iso(world.ago(1)),
+                        "payload": {"type": "thread_rolled_back", "num_turns": 1}},
+                       prompt("Cedarledger", 6)])
+    intact = path.read_bytes()
+    rewritten = intact.replace(b"Aspenledger", b"Alderledger")
+    require(rewritten != intact, "Missing Codex prefix")
+    path.write_bytes(rewritten)
+    run.sync()
+    run.compare(run.checkpoint("codex", world.EXEC) == first, "Log text changed the archive")
+    for word in words:
+        run.expect(word, 0)
+
+    run.note("break the first record while another chat gets a message")
+    header, rest = rewritten.split(b"\n", 1)
+    broken = header[:len(header) // 2] + b"\n" + rest
+    path.write_bytes(broken)
+    entries, _ = run.snapshot("wallpaper")
+    run.call("say", "t3:wallpaper", "Hawthornledger")
+    result = run.sync(code=1)
+    require(f"Not saved: codex:{world.EXEC}:" in result and "invalid Codex session header" in result,
+            "Expected the broken first record to be reported")
+    require(result.count("Not saved:") == 1, "Another chat was refused too")
+    run.compare(run.snapshot("wallpaper") == (entries + 1, None), "The broken log blocked another chat")
+    run.compare(run.checkpoint("codex", world.EXEC) == first, "The broken log changed the archive")
+    require(path.read_bytes() == broken, "Sync changed the log")
+
+    run.note("restore the first record")
+    path.write_bytes(rewritten)
+    run.sync()
+    run.compare(run.checkpoint("codex", world.EXEC) == first, "Codex retry changed the archive")
+    for word in words:
+        run.expect(word, 0)
+
+
+def opencode(run):
+    w = world.World(run.home)
+    w.session("ses_ledger", "Garden", "/work/desk",
+              [("user", "Elmledger", world.ago(10)), ("user", "Oakledger", world.ago(9)),
+               ("user", "Mapleledger", world.ago(8))])
+    run.sync()
+    for word in ("Elmledger", "Oakledger", "Mapleledger"):
+        run.expect(word, 0)
+    first = run.checkpoint("opencode", "ses_ledger")
+    run.note("edit Elm in place with an updated timestamp")
+    edited = w.opencode.execute(
+        "UPDATE session_message SET data=?, time_updated=time_updated+1 WHERE id='msg_ses_ledger_1'",
+        (json.dumps({"text": "Palmledger"}),))
+    require(edited.rowcount == 1, "No editable row")
+    run.sync()
+    run.expect("Elmledger", 0)
+    run.expect("Palmledger", 0)
+    second = run.checkpoint("opencode", "ses_ledger")
+    require(second != first, "Edit did not change checkpoint")
+    run.note("middle row disappears without an edit or undo record")
+    require(w.opencode.execute("DELETE FROM session_message WHERE id='msg_ses_ledger_2'"
+                               ).rowcount == 1, "Missing middle row")
+    run.sync()
+    last = run.checkpoint("opencode", "ses_ledger")
+    require(last != second, "Missing row did not change checkpoint")
+    run.sync()
+    require(last == run.checkpoint("opencode", "ses_ledger"), "OpenCode retry changed checkpoint")
+    for word in ("Palmledger", "Oakledger", "Mapleledger"):
+        run.expect(word, 0)
+
+
+def paired(run):
+    w = world.World(run.home)
+    thread = "ledger"
+    session = "7c7e1100-0000-4000-8000-000000000003"
+    when, later = world.ago(13), world.ago(12)
+    w.thread(thread, "desk", "Repeated instructions", "claudeAgent", session, world.ago(9))
+    w.claude(session, "/work/desk", [("user", "Repeatledger", when),
+                                     ("user", "Repeatledger", later)])
+    for n, at in enumerate([when, later], 1):
+        w.t3_says(thread, n, "user", "Repeatledger", at,
+                  {"driver": "claudeAgent", "nativeId": f"{session[:8]}-u{n}"})
+    run.sync()
+    run.snapshot(thread)
+    run.expect("Repeatledger", 0)
+    run.expect("443", 0)
+    run.note("switch to the already saved Codex session and retain Claude")
+    native = {"createdAt": world.iso(world.ago(11)),
+              "nativeThreadRef": {"driver": "codex", "nativeId": world.EXEC, "strength": "strong"}}
+    w.t3.execute("INSERT INTO orchestration_v2_projection_provider_threads "
+                 "VALUES ('pt-second', ?, ?, 'codex', 'idle')", (thread, json.dumps(native)))
+    run.call("t3-set", thread, json.dumps({"modelSelection": {"instanceId": "codex"}}))
+    w.t3_says(thread, 3, "assistant", "Switchedledger", world.ago(10))
+    w.t3.execute("UPDATE orchestration_v2_projection_turn_items SET provider_thread_id='pt-second' "
+                 "WHERE turn_item_id='item-ledger-m3'")
+    run.sync()
+    run.expect("Switchedledger", 0)
+    run.expect("ports", 0)
+    before = run.call("originals", "--label", "before")
+    require(session in before and world.EXEC in before, "Missing provider inputs")
+    action = run.call("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3", "--only", "t3:ledger")
+    require("thread.delete ledger" in action, "No delete request")
+    after = run.call("originals", "--label", "after")
+    require("ledger  deleted" in after and session not in after and world.EXEC not in after,
+            "Expected both providers and the T3 original to be gone")
+    for retry in (False, True):
+        if retry:
+            run.sync()
+        require(run.snapshot(thread)[1] is not None, "T3 removal was not recorded")
+        run.expect("Repeatledger", 2)
+        run.expect("Switchedledger")
+        run.expect("443", 0)
+
+
+def visibility(run):
+    w = world.World(run.home)
+    thread = "wallpaper"
+    for n, role, word, status in [(2, "user", "Queuedledger", "queued"),
+                                  (3, "assistant", "Partialledger", "interrupted")]:
+        w.t3_says(thread, n, role, word, world.ago(1, 4 - n))
+        payload = {} if status == "queued" else {"startedAt": world.iso(world.ago(1, 2))}
+        w.t3.execute("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)",
+                     (thread, status, word, json.dumps(payload)))
+        w.t3.execute("UPDATE orchestration_v2_projection_messages SET run_id=? WHERE message_id=?",
+                     (word, f"{thread}-m{n}"))
+        w.t3.execute("UPDATE orchestration_v2_projection_turn_items SET run_id=?, "
+                     "payload_json=json_patch(payload_json, ?) WHERE turn_item_id=?",
+                     (word, json.dumps({"inputIntent": "queued_turn"} if n == 2 else {}),
+                      f"item-{thread}-m{n}"))
+    run.sync()
+    run.compare(run.snapshot(thread) == (2, None), "Expected original and interrupted reply")
+    for word, status, count in [("Partialledger", "rolled_back", 1),
+                                ("Partialledger", "interrupted", 2),
+                                ("Queuedledger", "cancelled", 2)]:
+        run.note(f"Change only run status: {word} -> {status}")
+        require(w.t3.execute("UPDATE orchestration_v2_projection_runs SET status=? WHERE run_id=?",
+                             (status, word)).rowcount == 1, "Missing run")
+        run.sync()
+        run.compare(run.snapshot(thread) == (count, None), "Wrong count after " + status)
+    expose(run, w, thread)
+    run.expect("Partialledger")
+    run.expect("Queuedledger", 0)
+    run.expect("wallpaper")
+
+
+def expose(run, w, thread):
+    run.note("external T3 deletion exposes the chat in ordinary search")
+    require(w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at=? "
+                         "WHERE thread_id=?", (world.iso(world.ago(0)), thread)).rowcount == 1,
+            "T3 original not found")
+    run.sync()
+    require(run.snapshot(thread)[1] is not None, "Chat still hidden in T3")
+
+
+def t3(run, change="control", backup=False):
+    w = world.World(run.home)
+    thread = "birdchild"
+    session = "7c7e1100-0000-4000-8000-000000000004"
+    w.thread(thread, "desk", "Bird survey", "claudeAgent", session, parent="wallpaper")
+    w.t3_says(thread, 1, "assistant", "Acornledger", world.ago(36))
+    if change == "message":
+        words = ["Acornledger", "Larchledger", "Spruceledger"]
+        w.t3_says(thread, 2, "user", words[1], world.ago(35))
+        w.t3_says(thread, 3, "assistant", words[2], world.ago(34))
+    else:
+        words = ["Acornledger", "Finchledger", "Reedledger", "Pondledger"]
+        calls = [("SubagentHandback", {"message": "Finchledger"}),
+                 ("ExitPlanMode", {"plan": "Reedledger"}),
+                 ("send_to_user", {"message": "Pondledger"})]
+        for n, (tool, data) in enumerate(calls, 2):
+            item = json.dumps({"type": "dynamic_tool", "toolName": tool, "input": data})
+            w.t3.execute("INSERT INTO orchestration_v2_projection_turn_items "
+                         "VALUES (?, ?, ?, ?, 'dynamic_tool', 'completed', ?, ?, NULL)",
+                         (f"item-{n}", thread, f"pt-{thread}", n, world.iso(world.ago(35, -n)), item))
+        run.note(f"T3 report, plan and inline message: {calls}. Claude copy of report: {backup}")
+        if backup:
+            copy = {"type": "tool_use", "id": "bird1", "name": calls[0][0], "input": calls[0][1]}
+            w.claude(session, "/work/desk", [("assistant", [copy], world.ago(35))])
+    run.sync()
+    first = run.snapshot(thread)
+    run.compare(first == (len(words), None), "Unexpected initial transcript size or visibility")
+    run.expect(words[1], 0)
+    first_save = run.home / "first.db"
+    with closing(sqlite3.connect(run.archive.as_uri() + "?mode=ro", uri=True)) as src:
+        with closing(sqlite3.connect(first_save)) as dest:
+            src.backup(dest)
+    run.note("copied the first commit to first.db")
+    expected = words
+    if change == "message":
+        expected = [words[0], words[2], "Hazelledger"]
+        run.note("a plain user message disappears and a different ID appears at the end")
+        require(w.t3.execute("DELETE FROM orchestration_v2_projection_turn_items "
+                             "WHERE turn_item_id='item-birdchild-m2'").rowcount == 1,
+                "Expected the user turn")
+        require(w.t3.execute("DELETE FROM orchestration_v2_projection_messages "
+                             "WHERE message_id='birdchild-m2'").rowcount == 1,
+                "Expected the user message")
+        w.t3_says(thread, 4, "user", "Hazelledger", world.ago(33))
+    elif change == "prune":
+        expected = [words[0], words[3]]
+        run.note("upstream removes completed non-inline items 2 and 3")
+        removed = w.t3.execute("DELETE FROM orchestration_v2_projection_turn_items "
+                               "WHERE thread_id=? AND ordinal IN (2,3) AND type='dynamic_tool' "
+                               "AND status='completed' RETURNING ordinal", (thread,)).fetchall()
+        require(sorted(removed) == [(2,), (3,)], "Pruning precondition failed")
+    for _ in range(2):
+        run.sync()
+        run.compare(run.snapshot(thread) == (len(expected), None), "Unexpected live transcript size or visibility")
+    expose(run, w, thread)
+    branch = ("--home", str(run.home), "--db", str(first_save))
+    run.call("run", "--", "logtrim", "sync", *branch)
+    initial = run.rows("read", "t3:" + thread, *branch)
+    run.compare([r["text"] for r in initial] == words, "First T3 save differs from the fixture")
+    current = run.rows("read", "t3:" + thread)
+    run.note(f"First T3 read {[r['text'] for r in initial]}, later T3 read {[r['text'] for r in current]}")
+    run.compare([r["text"] for r in current] == expected, f"Expected transcript {expected}")
+    for word in dict.fromkeys(words + expected):
+        run.expect(word, expected.count(word))
+
+
+CASES = {
+    "control": t3,
+    "prune": lambda r: t3(r, "prune"),
+    "backup": lambda r: t3(r, "prune", backup=True),
+    "message": lambda r: t3(r, "message"),
+    "visibility": visibility,
+    "paired": paired,
+    "claude": claude,
+    "codex": codex,
+    "opencode": opencode,
+}
+
+
+def drive(case, out):
+    start = subprocess.run([CONTROL, "launch"], text=True, capture_output=True)
+    launch = f"launch => {start.returncode}\n{start.stdout}{start.stderr}"
+    if start.returncode:
+        log = out / "steps.txt"
+        log.write_text(launch)
+        raise RuntimeError(f"Launch failed. See {log}")
+    fields = dict(line.split(None, 1) for line in start.stdout.splitlines() if line.strip())
+    run = Run(fields, out)
+    try:
+        run.note(launch)
+        require(run.home.parent.name == run.id and run.home.resolve() == run.home
+                and run.home != Path.home().resolve() and not run.archive.exists(), "Expected a new private home")
+        run.call("settings", "[maintenance]\narchive_finished_chats = false\ncompact_opencode = false")
+        run.call("doctor")
+        run.call("originals", "--label", "initial")
+        CASES[case](run)
+        run.call("originals", "--label", "final")
+    finally:
+        subprocess.run([CONTROL, "cleanup", "--run", run.id], check=True)
+        require(not run.home.parent.exists(), "Check teardown")
+    require(run.log.is_file() and any(Path(fields["evidence"]).glob("*.txt")), "Missing evidence")
+    if run.losses:
+        raise ArchiveMismatch(", ".join(dict.fromkeys(run.losses)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", nargs="?", default="all", choices=["all", "model", "crash", *CASES])
+    choice = parser.parse_args().case
+    temp = os.environ.get("PROJECT_TMP") or os.environ.get("TMPDIR") or "/tmp"
+    evidence = Path(tempfile.mkdtemp(prefix="task.", dir=temp)).resolve()
+    print("Archive evidence", evidence, flush=True)
+    summary = []
+    exit_code = 0
+    for case in ["model", "crash", *CASES]:
+        if choice not in ("all", case):
+            continue
+        out = evidence / case
+        try:
+            out.mkdir()
+            if case == "model":
+                model(out)
+            elif case == "crash":
+                crash(out)
+            else:
+                drive(case, out)
+            status = f"PASS {case}"
+        except ArchiveMismatch as e:
+            exit_code = max(exit_code, 1)
+            status = f"FAIL {case}: {e}"
+        except Exception as e:
+            exit_code = 2
+            status = f"ERROR {case}: {type(e).__name__}: {e}"
+        print(status, flush=True)
+        summary.append(status)
+        (evidence / "summary.txt").write_text("\n".join(summary) + "\n")
+    return exit_code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except OSError as e:
+        print(f"ERROR writing archive evidence: {e}", file=sys.stderr)
+        sys.exit(2)

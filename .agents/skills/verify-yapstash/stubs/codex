@@ -1,0 +1,27 @@
+#!/usr/bin/python3 -I
+import os, pathlib, sqlite3, sys, time
+
+home = pathlib.Path(os.environ["HOME"])
+run = home.parent
+if not (run / "run.json").is_file():
+    sys.exit("this is a verification stand-in, and HOME is not a verification home")
+with open(run / "calls.log", "a") as calls:
+    print("codex", *sys.argv[1:], file=calls)
+if "codex" in (run / "fails").read_text().split():
+    sys.exit("codex was told to fail")
+do, id = sys.argv[1], sys.argv[-1]
+[log] = (home / ".codex").rglob(f"rollout-*-{id}.jsonl")
+with sqlite3.connect(home / ".codex/state_5.sqlite") as db:
+    if do == "archive":
+        to = home / ".codex/archived_sessions" / log.name
+        to.parent.mkdir(exist_ok=True)
+        log.rename(to)
+        db.execute(
+            "UPDATE threads SET archived = 1, archived_at = ?, rollout_path = ? WHERE id = ?",
+            [int(time.time()), str(to), id],
+        )
+    elif do == "delete":
+        log.unlink()
+        db.execute("DELETE FROM threads WHERE id = ?", [id])
+    else:
+        sys.exit(f"this stand-in has no {do}")

@@ -1,0 +1,679 @@
+#!/usr/bin/env python3
+"""Drives the real yapstash and logtrim against a throwaway home with invented chats.
+
+  check                           verify a fresh run, keep evidence, clean up
+  launch [--forks matching|edited] build, seed a home, print the run
+  doctor                          is this run worth driving? read-only
+  run [options] -- PROGRAM ARGS   run yapstash or logtrim in the run's home
+  mcp [--label L] TOOL ARGS... | --list | --raw JSON
+                                  one call to `yapstash mcp` over standard input and output
+  originals [--label L]           list every original in the home, to compare before and after
+  say ORIGINAL TEXT               add a message from the person, to claude:ID or t3:ID
+  damage claude:ID                end the log in the middle of a line, as a crash does
+  t3-set THREAD JSON              merge JSON into a T3 Code thread, such as {"pinnedAt": "..."}
+  link-forks                      give the nested Codex example settled T3 threads
+  settings TOML                   replace the settings file with this text, unchecked
+  cleanup                         delete the run's home and programs, and keep the evidence
+
+Every command except check and launch takes --run ID. Without it, the only run there is.
+"""
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import sqlite3
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+import world
+
+SKILL = Path(__file__).resolve().parent
+REPO = SKILL.parents[2]
+checkout = hashlib.sha256(os.fsencode(REPO)).hexdigest()[:12]
+temp = Path(os.environ.get("PROJECT_TMP") or os.environ.get("TMPDIR") or "/tmp").resolve()
+ROOT = temp / f"verify-yapstash-{os.getuid()}-{checkout}"
+PROGRAMS = ["yapstash", "logtrim"]
+STUBS = ["codex", "opencode", "t3"]
+
+
+def fail(why):
+    sys.exit(f"control-yapstash: {why}")
+
+
+def sandbox():
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        fail("install Bubblewrap (bwrap) to run the verification programs")
+    return [
+        bwrap, "--unshare-all", "--die-with-parent", "--new-session",
+        "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/bin", "/bin",
+        "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--ro-bind", str(SKILL), "/verify",
+    ]
+
+
+def probe():
+    result = subprocess.run([*sandbox(), "--", "/usr/bin/python3", "-I", "-c",
+                             "import sqlite3, socket; socket.socket().bind(('127.0.0.1', 0))"],
+                            env={}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if result.returncode:
+        sandbox_failure(result)
+        fail(f"Python, SQLite or loopback unavailable in Bubblewrap: {result.stderr.strip()}")
+
+
+def sandbox_failure(result):
+    if result.returncode and result.stderr.startswith("bwrap:"):
+        fail(f"Bubblewrap could not start the command: {result.stderr.strip()}\n"
+             "Check host namespace permissions and any outer sandbox. "
+             "If blocked by an outer sandbox, retry the controller from an approved shell.")
+
+
+def source_state():
+    paths = ["Cargo.toml", "Cargo.lock", "crates"]
+    found = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths],
+        cwd=REPO, capture_output=True, check=True,
+    ).stdout.split(b"\0")
+    state = hashlib.sha256()
+    for name in sorted(filter(None, found)):
+        path = REPO / os.fsdecode(name)
+        state.update(name + b"\0" + (path.read_bytes() if path.is_file() else b"deleted"))
+    return state.hexdigest()[:16]
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16] if path.is_file() else "missing"
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Run:
+    def __init__(self, id):
+        self.id = id
+        self.dir = ROOT / "runs" / id
+        self.home = self.dir / "home"
+        self.evidence = ROOT / "evidence" / id
+        self.db = self.home / ".local/share/chats/chats.db"
+
+    @staticmethod
+    def find(id):
+        runs = ROOT / "runs"
+        there = sorted(p.name for p in runs.glob("*") if (p / "run.json").is_file())
+        if id is None and len(there) == 1:
+            id = there[0]
+        if id is None:
+            fail(f"name one with --run: {', '.join(there)}" if there else "no run. Start with launch")
+        if id not in there:
+            fail(f"no run {id}. There is: {', '.join(there) or 'none'}")
+        run = Run(id)
+        if run.dir.resolve() != run.dir or run.home.resolve() != run.home:
+            fail("the run or its home was replaced with a symlink")
+        return run
+
+    def about(self):
+        return json.loads((self.dir / "run.json").read_text())
+
+    def env(self, more=()):
+        env = {
+            "HOME": str(self.home),
+            "PATH": "/verify/stubs:/usr/bin:/bin",
+            "TMPDIR": str(self.dir / "tmp"),
+            "LANG": "C.UTF-8",
+        }
+        for pair in more:
+            name, _, value = pair.partition("=")
+            if name not in ("VISUAL", "EDITOR"):
+                fail(f"--env can't change {name}")
+            env[name] = value
+        return env
+
+    def isolated(self, *words):
+        return [*sandbox(), "--bind", str(self.dir), str(self.dir),
+                "--chdir", str(self.home), "--", *words]
+
+    def database(self, args):
+        db = self.db
+        for n, arg in enumerate(args):
+            if arg == "--":
+                break
+            name, has_value, value = arg.partition("=")
+            if name in ("--home", "--db"):
+                value = value if has_value else (args[n + 1] if n + 1 < len(args) else "")
+                if not value or not (self.home / value).resolve().is_relative_to(self.dir):
+                    fail(f"{name} {value!r} is outside this run")
+                if name == "--db":
+                    db = self.home / value
+        return db
+
+    def command(self, program, args, t3=False):
+        if program not in PROGRAMS:
+            fail(f"{program!r} is not one of {PROGRAMS}")
+        wrapper = ["/usr/bin/python3", "-I", "/verify/world.py"] if t3 else []
+        return self.isolated(*wrapper, str(self.dir / "bin" / program), *args)
+
+    def write(self, label, text):
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        number = len(list(self.evidence.iterdir())) + 1
+        label = re.sub(r"[^\w.-]+", "-", label).strip("-")[:60]
+        path = self.evidence / f"{number:02}-{label}.txt"
+        path.write_text(text)
+        return path
+
+
+def build(program, destination):
+    result = subprocess.run(
+        ["cargo", "build", "--locked", "-p", program, "--bin", program,
+         "--target-dir", str(ROOT / "target"), "--message-format=json-render-diagnostics"],
+        cwd=REPO, stdout=subprocess.PIPE, text=True, check=True,
+    )
+    for line in result.stdout.splitlines():
+        artifact = json.loads(line)
+        if (artifact["reason"] == "compiler-artifact" and artifact["target"]["name"] == program
+                and artifact.get("executable")):
+            shutil.copy2(artifact["executable"], destination / program)
+            return
+    fail(f"Cargo didn't report an executable for {program}")
+
+
+def prepare(forks=None):
+    run = Run(datetime.now().strftime("%m%d-%H%M%S-") + secrets.token_hex(2))
+    run.dir.mkdir(mode=0o700, parents=True)
+    try:
+        (run.dir / "bin").mkdir()
+        (run.dir / "tmp").mkdir()
+        run.home.mkdir()
+        # Building the two together would enable the store's write feature for yapstash.
+        with (ROOT / "build.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            source = source_state()
+            for program in PROGRAMS:
+                build(program, run.dir / "bin")
+            if source != source_state():
+                fail("source changed during the build. Launch again")
+        world.World(run.home).seed(forks)
+        about = {"started": stamp(), "source": source}
+        (run.dir / "run.json").write_text(json.dumps(about))
+    except BaseException:
+        shutil.rmtree(run.dir)
+        raise
+    print(f"run       {run.id}\nhome      {run.home}\nevidence  {run.evidence}")
+    return run
+
+
+def launch(options):
+    prepare(options.forks)
+    print("ready     nothing is saved yet. The first command is: run -- logtrim sync")
+
+
+def doctor(options):
+    run = Run.find(options.run)
+    well = True
+
+    def check(ok, what, why=""):
+        nonlocal well
+        well &= ok
+        print(f"{'ok  ' if ok else 'BAD '} {what}{'' if ok else ': ' + why}")
+
+    about = run.about()
+    print(f"     run {run.id}, started {about['started']}")
+    check(run.home.is_dir(), f"home {run.home}", "missing. Launch again")
+    check(run.home.resolve() != Path.home().resolve(), "home is not yours", "it is. Stop")
+    check(about["source"] == source_state(), "programs match the source",
+          "it changed. Launch again")
+    for program in PROGRAMS:
+        out = subprocess.run([*run.command(program, []), "--version"], env=run.env(),
+                             capture_output=True, text=True)
+        check(out.returncode == 0, out.stdout.strip() or program, out.stderr.strip())
+    for name in STUBS:
+        out = subprocess.run(run.isolated("/bin/sh", "-c", 'command -v "$1"', "sh", name),
+                             env=run.env(), capture_output=True, text=True)
+        check(out.stdout.strip() == f"/verify/stubs/{name}", f"{name} is the stand-in",
+              out.stderr.strip() or f"found {out.stdout.strip()}")
+    out = subprocess.run(run.command("logtrim", ["config", "check"]), env=run.env(),
+                         capture_output=True, text=True)
+    check(out.returncode == 0, "settings are valid", out.stderr.strip())
+    print(f"     saved chats: {'yes' if run.db.is_file() else 'none yet'}")
+    sys.exit(0 if well else 1)
+
+
+def run_program(options):
+    run = Run.find(options.run)
+    words = options.words[1:] if options.words[:1] == ["--"] else options.words
+    if not words:
+        fail("say what to run after --")
+    db = run.database(words[1:])
+    command = run.command(words[0], words[1:], options.t3)
+    env = run.env(options.env)
+    calls = run.dir / "calls.log"
+    calls.write_text("")
+    before = sha(db)
+
+    requests = run.dir / "t3.log"
+    requests.write_text("")
+    (run.dir / "fails").write_text("\n".join(options.fail))
+    out = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    (run.dir / "fails").unlink()
+    sandbox_failure(out)
+    after = sha(db)
+
+    text = f"$ {shlex.join([*options.env, *words])}\n# {stamp()}, run {run.id}\n"
+    if words[0] == "logtrim":
+        text += f"# T3 Code {'is' if options.t3 else 'is not'} running\n"
+    text += "".join(f"# {name} was told to fail\n" for name in options.fail)
+    text += f"--- stdout\n{out.stdout}--- stderr\n{out.stderr}--- exit code {out.returncode}\n"
+    if words[0] == "yapstash":
+        name = "chats.db" if db == run.db else str(db.resolve().relative_to(run.dir))
+        text += f"--- {name} {'unchanged' if before == after else 'CHANGED'}\n"
+    else:
+        text += f"--- programs it called\n{calls.read_text()}"
+        if options.t3:
+            text += f"--- commands T3 Code got\n{requests.read_text()}"
+    print(text, end="")
+    print(f"--- evidence {run.write(options.label or '-'.join(words[:3]), text)}")
+    if words[0] == "yapstash" and before != after:
+        fail("a search changed the saved chats")
+    sys.exit(out.returncode)
+
+
+def mcp(options):
+    run = Run.find(options.run)
+    if options.raw:
+        asked = [json.loads(options.raw)]
+    else:
+        start = {"protocolVersion": "2025-11-25", "capabilities": {},
+                 "clientInfo": {"name": "control-yapstash", "version": "1"}}
+        asked = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": start},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ]
+        if options.list:
+            asked.append({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        elif options.words:
+            tool, *args = options.words
+            asked.append({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                          "params": {"name": tool, "arguments": {"args": args}}})
+        else:
+            fail("name a tool, or use --list or --raw")
+    before = sha(run.db)
+    out = subprocess.run(run.command("yapstash", ["mcp"]), env=run.env(), cwd=run.home, text=True,
+                         input="".join(json.dumps(a) + "\n" for a in asked), capture_output=True)
+    sandbox_failure(out)
+    text = f"$ yapstash mcp\n# {stamp()}, run {run.id}\n"
+    text += "".join(f"> {json.dumps(a)}\n" for a in asked)
+    answers = sorted((json.loads(line) for line in out.stdout.splitlines()),
+                     key=lambda a: str(a.get("id")))
+    expected = [a["id"] for a in asked if isinstance(a, dict) and "id" in a]
+    complete = sorted(expected, key=str) == [a.get("id") for a in answers]
+    if not complete:
+        text += f"--- unexpected or missing replies, expected IDs {expected}\n"
+    for answer in answers:
+        content = answer.get("result", {}).get("content")
+        if content:
+            text += f"< id {answer['id']}, isError {answer['result']['isError']}\n"
+            text += content[0]["text"].rstrip("\n") + "\n"
+        else:
+            text += f"< {json.dumps(answer)}\n"
+    text += f"--- stderr\n{out.stderr}--- exit code {out.returncode}\n"
+    changed = before != sha(run.db)
+    text += f"--- chats.db {'CHANGED' if changed else 'unchanged'}\n"
+    print(text, end="")
+    print(f"--- evidence {run.write(options.label or 'mcp', text)}")
+    wrong = any("error" in a or a.get("result", {}).get("isError") for a in answers)
+    sys.exit(1 if changed or wrong or not complete or not answers else out.returncode)
+
+
+def originals(options):
+    run = Run.find(options.run)
+    found = []
+    for path in sorted(run.home.rglob("*")):
+        name = path.relative_to(run.home)
+        is_database = re.search(r"\.(sqlite|db)(-\w+)?$", path.name)
+        if path.is_file() and not is_database and not name.is_relative_to(".local/share/chats"):
+            found.append(f"file      {name}  {path.stat().st_size} bytes  {sha(path)}")
+    found.append(f"database  {world.OPENCODE_DB}  {(run.home / world.OPENCODE_DB).stat().st_size} bytes")
+    w = world.World(run.home)
+    for id, deleted, title in w.t3.execute(
+        "SELECT thread_id, deleted_at, title FROM orchestration_v2_projection_threads ORDER BY 1"
+    ):
+        found.append(f"t3        {id}  {'deleted' if deleted else 'there'}  {title}")
+    for id, archived in w.codex.execute("SELECT id, archived FROM threads ORDER BY 1"):
+        found.append(f"codex     {id}  {'archived' if archived else 'there'}")
+    for id, title in w.opencode.execute("SELECT id, title FROM session_v2 ORDER BY 1"):
+        found.append(f"opencode  {id}  there  {title}")
+    text = "\n".join(found) + "\n"
+    print(text, end="")
+    print(f"--- evidence {run.write('originals-' + options.label, text)}")
+
+
+def say(options):
+    run = Run.find(options.run)
+    app, _, id = options.original.partition(":")
+    now = datetime.now(timezone.utc)
+    if app == "claude":
+        path = world.claude_path(run.home, id)
+        last = json.loads(path.read_text().splitlines()[-1])
+        said = {**last, "type": "user", "uuid": f"said-{secrets.token_hex(4)}",
+                "parentUuid": last["uuid"], "timestamp": world.iso(now),
+                "message": {"role": "user", "content": options.text}}
+        world.lines(path, [said])
+    elif app == "t3":
+        w = world.World(run.home)
+        [n] = w.t3.execute("SELECT count(*) + 1 FROM orchestration_v2_projection_turn_items"
+                           " WHERE thread_id = ?", [id]).fetchone()
+        w.t3_says(id, n, "user", options.text, now)
+    else:
+        fail("say takes claude:ID or t3:ID")
+    print(f"said in {options.original}")
+
+
+def damage(options):
+    run = Run.find(options.run)
+    app, _, id = options.original.partition(":")
+    if app != "claude":
+        fail("damage takes claude:ID")
+    with open(world.claude_path(run.home, id), "a") as log:
+        log.write('{"type": "us')
+    print(f"damaged {options.original}")
+
+
+def t3_set(options):
+    run = Run.find(options.run)
+    changed = world.World(run.home).t3.execute(
+        "UPDATE orchestration_v2_projection_threads SET payload_json = json_patch(payload_json, ?)"
+        " WHERE thread_id = ?", [json.dumps(json.loads(options.json)), options.thread])
+    if changed.rowcount != 1:
+        fail(f"no thread {options.thread}")
+    print(f"changed {options.thread}")
+
+
+def link_forks(options):
+    w = world.World(Run.find(options.run).home)
+    if not w.codex.execute("SELECT 1 FROM threads WHERE id = ?", [world.TIP]).fetchone():
+        fail("launch with --forks matching or --forks edited first")
+    for name, session in (("ports", world.EXEC), ("firewall", world.FORK), ("restrict", world.TIP)):
+        w.thread(name, "homelab", name, "codex", session, world.ago(10))
+        w.t3_says(name, 1, "assistant", world.PORTS_REPLY, world.ago(10, 39),
+                  {"driver": "codex", "nativeId": f"{world.EXEC[-4:]}-2"})
+
+
+def settings(options):
+    path = Run.find(options.run).home / ".config/yapstash/config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(options.toml + "\n")
+    print(f"wrote {path}")
+
+
+def cleanup(options):
+    run = Run.find(options.run)
+    shutil.rmtree(run.dir)
+    kept = sorted(run.evidence.iterdir()) if run.evidence.is_dir() else []
+    print(f"removed   {run.dir}\nevidence  {run.evidence} ({len(kept)} files)")
+
+
+def check_deletion(before, after):
+    expected = []
+    for line in before.splitlines():
+        kind, name = line.split()[:2]
+        if kind == "database":
+            continue
+        if kind == "file" and any(id in name for id in (world.DOCKER, world.DELEGATE,
+                                                       "snapshot/no-session-left/")):
+            continue
+        if (kind, name) in (("codex", world.DELEGATE), ("opencode", "ses_docker")):
+            continue
+        if kind == "t3" and name in ("docker", "docker-delegate", "docker-notes"):
+            line = line.replace("  there  ", "  deleted  ")
+        expected.append(line)
+    actual = [line for line in after.splitlines() if not line.startswith("database  ")]
+    if actual != expected:
+        fail(f"unexpected originals after deletion: {sorted(set(expected) ^ set(actual))}")
+
+
+def check(_):
+    run = prepare()
+
+    def verify(action, *args, expect=(), code=0):
+        result = subprocess.run([sys.executable, __file__, action, "--run", run.id, *args],
+                                capture_output=True, text=True)
+        missing = [word for word in expect if word not in result.stdout]
+        if result.returncode != code or missing:
+            print(result.stdout, end="")
+            print(result.stderr, end="", file=sys.stderr)
+            fail(f"{action} exited {result.returncode}, missing {missing}")
+        print("ok  ", shlex.join([action, *args]))
+        if code:
+            verify("doctor")
+        return result.stdout.split("--- evidence ")[0]
+
+    try:
+        verify("doctor")
+        w = world.World(run.home)
+        for n, (kind, payload) in enumerate([
+            ("dynamic_tool", {"toolName": "look", "input": {"path": "Toolargumentledger"}}),
+            ("command_execution", {"output": "Tooloutputledger"}),
+            ("reasoning", {"text": "Thoughtledger"}),
+        ], 3):
+            w.t3.execute("INSERT INTO orchestration_v2_projection_turn_items "
+                         "VALUES (?, 'docker', 'pt-docker', ?, ?, 'completed', ?, ?, NULL)",
+                         (f"excluded-{n}", n, kind, world.iso(world.ago(10, 4)), json.dumps(payload)))
+        before = verify("originals", "--label", "before")
+        verify("run", "--", "logtrim", "sync",
+               expect=["Tracking 9 chats across 13 originals", "T3 entries in chats awaiting cleanup: 7"])
+        verify("run", "--", "logtrim", "sync", expect=["Updated 0 chat records"])
+        verify("run", "--", "yapstash", "search", "lock screen", expect=["0 messages in 0 chats"])
+        verify("mcp", "search", "docker", "--kind", "all", expect=["0 messages in 0 chats"])
+        report = verify("run", "--", "logtrim", "sync", "--report", "--delete", "providers-and-t3", "--stays",
+                        expect=["3 chats would be deleted"])
+        if report.count("\toutside T3 Code\t") != 5:
+            fail("the preview did not protect all five standalone chats")
+        if verify("originals", "--label", "after-report") != before:
+            fail("the save or preview changed the originals")
+        opencode = run.home / world.OPENCODE_DB
+        size = opencode.stat().st_size
+        verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3",
+               expect=["3 chats were deleted", "6 chats stay", "thread.delete docker"])
+        after = verify("originals", "--label", "after", expect=["docker  deleted", "wallpaper  there"])
+        if opencode.stat().st_size >= size:
+            fail("OpenCode's database did not shrink")
+        check_deletion(before, after)
+        verify("mcp", "search", "docker", "--kind", "all",
+               expect=["4 messages in 3 chats", "[deleted chat]"])
+        verify("mcp", "search", "lock screen", expect=["0 messages in 0 chats"])
+        verify("mcp", "search", "ports", expect=["0 messages in 0 chats"])
+        verify("mcp", "read", "t3:docker", "--last", "1",
+               expect=["isError False", "The update removed the overlay2 driver"])
+        redacted = verify("run", "--", "yapstash", "search", "docker", "--who", "human",
+                          expect=["password=[redacted]"])
+        if world.PASSWORD in redacted:
+            fail("the search returned a password")
+        verify("run", "--", "yapstash", "search", "--any", "Toolargumentledger", "Tooloutputledger",
+               "Thoughtledger", "--kind", "all", expect=["0 messages in 0 chats"])
+        check_index(run, verify)
+        verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3", "--retention-days", "1",
+               expect=["0 chats were deleted"])
+        if verify("originals", "--label", "after-short-wait") != after:
+            fail("shortening the wait changed the remaining originals")
+
+        w.thread("notes", "notes", "Rename notes", "claudeAgent", world.TERMINAL, world.ago(30))
+        w.t3_says("notes", 1, "user", "Rename my notes by date", world.ago(30),
+                  {"driver": "claudeAgent", "nativeId": f"{world.TERMINAL[:8]}-u1"})
+        verify("t3-set", "notes", '{"historyOrigin":"v1_import","lastVisitedAt":null}')
+        verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3",
+               expect=["Tracking 9 chats across 14 originals", "0 chats were deleted"])
+        verify("mcp", "search", "Rename", expect=["0 messages in 0 chats"])
+        verify("originals", "--label", "imported", expect=[world.TERMINAL, "notes  there"])
+        verify("t3-set", "notes", json.dumps({"lastVisitedAt": world.iso(world.ago(0))}))
+        verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3",
+               expect=["1 chats were deleted", "thread.delete notes"])
+        remaining = verify("originals", "--label", "after-import", expect=["notes  deleted"])
+        if world.TERMINAL in remaining:
+            fail("the imported log survived deletion")
+        verify("mcp", "search", "Rename",
+               expect=["1 message in 1 chat", "[deleted chat]  Rename my notes by date"])
+        verify("mcp", "search", "--words", "rename", "marmalade", expect=["1 of 2 words  t3:notes"])
+        check_interrupted_reply(w, verify)
+    finally:
+        cleanup(argparse.Namespace(run=run.id))
+
+
+def check_index(run, verify):
+    beside = {path.name for path in run.db.parent.glob("chats.db*")}
+    if beside - {"chats.db", "chats.db.lock", "chats.db-wal", "chats.db-shm"}:
+        fail(f"the save left other files beside the database: {sorted(beside)}")
+    if run.db.stat().st_mode & 0o777 != 0o600:
+        fail("others can read the saved chats")
+    searches = [
+        ("run", "--", "yapstash", "search", "docker", "--json"),
+        ("run", "--", "yapstash", "search", "docker", "--kind", "all", "--count"),
+        ("run", "--", "yapstash", "search", "laptop", "marmalade", "--any"),
+        ("run", "--", "yapstash", "search", "marmalade", "--kind", "all"),
+        ("run", "--", "yapstash", "search", "docker.*laptop", "--regex"),
+        ("mcp", "search", "DOCKER", "--by-chat"),
+    ]
+    best = ("run", "--", "yapstash", "search", "--words", "docker", "LAPTOP", "update", "marmalade")
+    rebuild = ("run", "--", "logtrim", "rebuild-index")
+
+    def answer(search):
+        start = "--- stdout" if search[0] == "run" else "\n< "
+        said = verify(*search).partition(start)[2] or fail(f"no answer to {search}")
+        return re.sub(r'"visited_groups": ?\d+', "", said)
+
+    def answers():
+        return [answer(search) for search in searches]
+
+    def change_index(sql):
+        with contextlib.closing(sqlite3.connect(run.db)) as db, db:
+            db.execute(sql)
+
+    expected = answers()
+    ranked = answer(best)
+    verify(*best, expect=["3 of 4 words  t3:docker"])
+    verify("mcp", *best[3:], "--kind", "all", expect=["isError False", "3 of 4 words"])
+    verify("run", "--", "yapstash", "search", "--words", "docker", "--kind", "all",
+           expect=["3 chats on this page", "[deleted chat]"])
+
+    change_index("DELETE FROM said_data WHERE id NOT IN (1, 10)")
+    if answers() != expected:
+        fail("a damaged word index changed an answer")
+    verify(*best, expect=["logtrim rebuild-index"], code=1)
+    for _ in range(2):
+        verify(*rebuild)
+        if answers() != expected or answer(best) != ranked:
+            fail("the rebuilt word index gives other answers")
+
+    change_index("CREATE TRIGGER stop_index BEFORE INSERT ON whole"
+                 " BEGIN SELECT RAISE(ABORT, 'stopped by the check'); END")
+    verify(*rebuild, code=1)
+    if answers() != expected or answer(best) != ranked:
+        fail("a rebuild that failed changed the word index")
+    verify("say", "t3:wallpaper", "Use ISO dates")
+    verify("run", "--", "logtrim", "sync", code=1, expect=["logtrim rebuild-index"])
+    change_index("DROP TRIGGER stop_index")
+    verify("run", "--", "logtrim", "sync", expect=["Updated 1 chat records"])
+    verify("run", "--", "logtrim", "sync", expect=["Updated 0 chat records"])
+    verify(*best, expect=["3 of 4 words  t3:docker"])
+    verify("run", "--", "yapstash", "search", "docker", expect=["password=[redacted]"])
+
+
+def check_interrupted_reply(w, verify):
+    session = "01a00000-0000-7000-8000-000000000090"
+    prompt, reply = "Check the backup drive.", "The backup finished at midnight."
+    start = world.ago(12, 2)
+    turns = [("user", prompt, start), ("assistant", reply, world.ago(12))]
+    _, path, _ = w.codex_log(session, "/work/homelab", turns, "vscode")
+    w.thread("restart", "homelab", "Check backups", "codex", session, world.ago(10))
+    w.t3_says("restart", 1, "user", prompt, start, {"driver": "codex", "nativeId": f"{session[-4:]}-1"})
+    log = path.read_bytes()
+    cut = log.index(reply.encode()) + len(reply) // 2
+    path.write_bytes(log[:cut])
+    verify("run", "--", "logtrim", "sync")
+    with path.open("ab") as resumed:
+        resumed.write(log[cut:])
+    verify("originals", "--label", "before-restart-cleanup", expect=[session, "restart  there"])
+    verify("run", "--", "logtrim", "sync", expect=["Updated 0 chat records"])
+    verify("mcp", "search", "backup", expect=["0 messages in 0 chats"])
+    verify("run", "--t3", "--", "logtrim", "sync", "--delete", "providers-and-t3", "--only", "t3:restart",
+           expect=["1 chats were deleted", "thread.delete restart"])
+    after = verify("originals", "--label", "after-restart-cleanup", expect=["restart  deleted", "wallpaper  there"])
+    if session in after:
+        fail("the interrupted session survived cleanup")
+    verify("run", "--", "yapstash", "search", "backup", expect=["1 message in 1 chat", prompt])
+    verify("run", "--", "yapstash", "search", "midnight", expect=["0 messages in 0 chats"])
+    verify("mcp", "search", "midnight", expect=["0 messages in 0 chats"])
+    read = verify("mcp", "read", "t3:restart", expect=[prompt])
+    if reply in read:
+        fail("a provider-only reply reached the T3 archive")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(name, does, takes_run=True):
+        one = commands.add_parser(name)
+        one.set_defaults(does=does)
+        if takes_run:
+            one.add_argument("--run", metavar="ID")
+        return one
+
+    command("check", check, takes_run=False)
+    one = command("launch", launch, takes_run=False)
+    one.add_argument("--forks", choices=("matching", "edited"),
+                     help="add two Codex forks and a delegate with a copy of the first reply")
+    command("doctor", doctor)
+    one = command("run", run_program)
+    one.add_argument("--label", help="names the evidence file")
+    one.add_argument("--t3", action="store_true", help="T3 Code's server is running meanwhile")
+    one.add_argument("--fail", action="append", default=[], choices=STUBS,
+                     help="this program fails when logtrim calls it")
+    one.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
+    one.add_argument("words", nargs=argparse.REMAINDER, metavar="-- PROGRAM ARGS")
+    one = command("mcp", mcp)
+    one.add_argument("--label")
+    one.add_argument("--list", action="store_true")
+    one.add_argument("--raw", metavar="JSON")
+    one.add_argument("words", nargs=argparse.REMAINDER, metavar="TOOL ARGS")
+    one = command("originals", originals)
+    one.add_argument("--label", default="now")
+    one = command("say", say)
+    one.add_argument("original")
+    one.add_argument("text")
+    one = command("damage", damage)
+    one.add_argument("original")
+    one = command("t3-set", t3_set)
+    one.add_argument("thread")
+    one.add_argument("json")
+    command("link-forks", link_forks)
+    one = command("settings", settings)
+    one.add_argument("toml")
+    command("cleanup", cleanup)
+    options = parser.parse_args()
+    if options.does in (launch, check, doctor, run_program, mcp):
+        probe()
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if ROOT.is_symlink() or ROOT.stat().st_uid != os.getuid() or ROOT.stat().st_mode & 0o002:
+        fail(f"unsafe verification directory: {ROOT}")
+    options.does(options)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        fail(str(error))

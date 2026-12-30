@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+repo = here.parents[2]
+jar = repo / "target/tla2tools-1.7.4.jar"
+sha256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+controls = {
+    "ignoreFork": "WaitForGroup",
+    "skipRecheck": "WaitForGroup",
+    "skipDelegate": "AttachedStayTogether",
+    "cascadeFork": "ForkNeedsRequest",
+    "purgeSource": "ForkKeepsHistory",
+}
+tests = [
+    "an_interrupted_codex_subagent_delete_can_retry_with_its_t3_parent",
+    "a_t3_fork_sharing_standalone_codex_history_holds_both_logs",
+    "standalone_codex_exec_stays_after_retention",
+    "standalone_chats_stay_regardless_of_app_archive_state",
+    "archived_standalone_chats_stay_after_app_records_disappear",
+    "historical_attempt_protects_a_log_claimed_by_another_thread",
+    "historical_attempt_with_conflicting_drivers_holds_without_joining",
+    "historical_attempt_goes_with_its_settled_thread",
+    "missing_attempt_id_holds_owner_and_only_that_driver",
+    "missing_attempt_id_holds_owner_without_a_current_log",
+    "missing_attempt_id_ignores_only_confirmed_pre_turn_commands",
+    "missing_attempt_id_ignores_deleted_owners_and_unstarted_attempts",
+    "side_tests::direct_side_transfer_under_another_parent_blocks_deletion",
+    "side_tests::ordinary_fork_transfer_does_not_cascade",
+    "linked_tests::every_four_thread_cascade_matches_t3",
+    "linked_tests::an_independent_thread_does_not_hold_the_main_chat",
+    "linked_tests::a_fork_waits_with_the_group_and_needs_its_own_request",
+    "linked_tests::a_delegate_waits_with_the_group_and_follows_the_main_delete",
+    "linked_tests::a_fork_held_between_requests_survives_with_its_delegate",
+    "linked_tests::an_unreadable_transfer_table_explains_why_the_thread_stays",
+    "linked_tests::a_stop_between_t3_requests_keeps_a_reopened_fork_and_the_saved_history",
+]
+
+
+def model():
+    if not jar.exists():
+        jar.parent.mkdir(exist_ok=True)
+        url = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+        with urllib.request.urlopen(url, timeout=60) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != sha256:
+            sys.exit("Unexpected TLC download")
+        jar.write_bytes(data)
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != sha256:
+        sys.exit(f"Unexpected TLC jar at {jar}")
+    verify("LinkedCleanup", controls)
+    verify("SessionHistory", {
+        "trustApp": "KeepStandalone",
+        "missOwner": "KeepOpenHistory",
+        "missOriginal": "CleanKnownHistory",
+        "ignoreMissing": "KeepUncertainHistory",
+        "skipCheck": "VerifiedFirst",
+    })
+
+
+def verify(name, controls):
+    config = (here / f"{name}.cfg").read_text()
+    for broken, rule in [("", None), *controls.items()]:
+        with tempfile.TemporaryDirectory(prefix="linked.") as tmp:
+            folder = Path(tmp)
+            (folder / f"{name}.tla").write_bytes((here / f"{name}.tla").read_bytes())
+            (folder / f"{name}.cfg").write_text(config.replace('Broken = ""', f'Broken = "{broken}"'))
+            cmd = [os.environ.get("JAVA") or "java", "-Xmx512m", "-cp", jar,
+                   "tlc2.TLC", "-workers", "1", name]
+            run = subprocess.run(cmd, cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if rule and f"Invariant {rule} is violated" in run.stdout:
+                print(f"Detected {broken} with {rule}", flush=True)
+            elif not rule and run.returncode == 0 and "No error has been found" in run.stdout:
+                print(next(line for line in run.stdout.splitlines() if "distinct states found" in line), flush=True)
+            else:
+                sys.exit(run.stdout)
+
+
+def changed():
+    skill = (here / "SKILL.md").read_text()
+    base = re.search(r"Sync commit: `([0-9a-f]+)`", skill)[1]
+    files = re.findall(r"^\| `((?:crates|\.agents)/[^`]+)`", skill, re.M)
+    if not files:
+        sys.exit("Missing coverage table")
+    subprocess.run(["git", "diff", "--name-status", base, "--", *files], cwd=repo, check=True)
+
+
+if sys.argv[1:] == ["changed"]:
+    changed()
+elif sys.argv[1:]:
+    sys.exit("Usage: check [changed]")
+else:
+    if os.environ.get("PROJECT_TMP"):
+        os.environ["TMPDIR"] = os.environ["PROJECT_TMP"]
+    model()
+    names = [f"clean::tests::{test}" for test in tests]
+    cmd = ["cargo", "test", "--locked", "-p", "logtrim", "--bin", "logtrim", "--", "--exact", *names]
+    result = subprocess.run(cmd, cwd=repo, stdout=subprocess.PIPE, text=True)
+    print(result.stdout, end="")
+    if result.returncode:
+        sys.exit(result.returncode)
+    for name in names:
+        if f"test {name} ... ok" not in result.stdout:
+            sys.exit(f"Missing or skipped check: {name}")
+    subprocess.run(["/usr/bin/python3", here / "replay.py"], cwd=repo, check=True)

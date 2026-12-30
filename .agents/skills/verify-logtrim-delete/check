@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Checks T3 transcripts and provider checkpoints before deletion.
+
+    check           check the design (DeletePath.tla) and the real logtrim (sweep.py)
+    check -v        also show the first and last step where a chat that isn't quiet loses a message
+    check changed   only list the covered files that changed since the sync commit in SKILL.md
+
+Exit 0 requires message preservation, the reviewed late-write limits and successful retries.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+TLC = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+BUSY = {"Quiet": "FALSE", "SecondCopy": "FALSE", "NewAgents": "FALSE"}
+RUNS = [
+    ("T3 text and provider checkpoints are durable at deletion under quiet cleanup", {}, "DeleteOnlyWithDurableCoverage", "holds"),
+    ("... ignoring unknown words at the initial check", {"Broken": '"initial unknown"'}, "DeleteOnlyWithDurableCoverage", "breaks"),
+    ("... without check_chat", {"Broken": '"check_chat"'}, "DeleteOnlyWithDurableCoverage", "breaks"),
+    ("... without synchronous=FULL", {"Broken": '"synchronous=FULL"'}, "DeleteOnlyWithDurableCoverage", "breaks"),
+    ("... without the assumption", {"Quiet": "FALSE"}, "DeleteOnlyWithDurableCoverage", "breaks"),
+    ("nothing is ever deleted", {}, "NothingIsEverDeleted", "breaks"),
+    ("the last check notices a chat that isn't quiet", BUSY, "LastCheckNoticesEverything", "holds"),
+    *((f"... without {what}", BUSY | {"Broken": f'"{what}"'}, "LastCheckNoticesEverything", "breaks")
+      for what in ["final unknown", "is_unchanged for the thread", "is_unchanged for the logs"]),
+    ("a retry keeps provider checkpoints fixed after T3 deletion", {}, "FrozenCheckpoints", "holds"),
+    ("... accepting a later provider position", {"Broken": '"advance checkpoint"'}, "FrozenCheckpoints", "breaks"),
+    ("a retry rejects conflicting provider tails", {}, "NoConflictingTails", "holds"),
+    ("... checking only the length of the surviving log", {"Broken": '"saved history"'}, "NoConflictingTails", "breaks"),
+]
+
+
+def run(*args, **options):
+    out = subprocess.run([str(a) for a in args], text=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, **options)
+    return out.returncode, out.stdout
+
+
+def changed(required):
+    text = (HERE / "SKILL.md").read_text()
+    sync = re.search(r"Sync commit: `(\w+)`", text)[1]
+    files = re.findall(r"^\| `((?:crates|\.agents)/[^`]+)`", text, re.M)
+    code, out = run("git", "diff", "--name-only", sync, "--", *files, cwd=REPO)
+    if code:
+        warning = f"git can't compare with the sync commit {sync}: {out}"
+        if required:
+            sys.exit(warning)
+        print(warning, file=sys.stderr)
+        return
+    names = out.split()
+    print(f"Covered files changed since {sync}: {', '.join(names) or 'none'}")
+
+
+def build(work):
+    # Separately, so that yapstash is built without the code that can write.
+    for name in ["logtrim", "yapstash"]:
+        code, out = run("cargo", "build", "--locked", "--quiet", "--message-format=json-render-diagnostics",
+                        "-p", name, "--bin", name, cwd=REPO)
+        built = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+        built = [b["executable"] for b in built if b.get("executable")]
+        if code or not built:
+            sys.exit(f"{name} was not built:\n{out}")
+        shutil.copy2(built[-1], work / name)
+    code, out = run("gcc", "-shared", "-fPIC", "-O1", "-Wall", "-o", work / "pause.so",
+                    HERE / "pause.c", "-ldl")
+    if code:
+        sys.exit(f"pause.c was not built:\n{out}")
+
+
+def tlc_jar():
+    jar = REPO / "target/tla2tools-1.7.4.jar"
+    if not jar.exists():
+        part = jar.with_name(f"{jar.name}.{os.getpid()}")
+        with urllib.request.urlopen(TLC, timeout=60) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if hashlib.sha256(part.read_bytes()).hexdigest() != SHA256:
+            part.unlink()
+            sys.exit("Downloaded file is not TLC 1.7.4")
+        part.rename(jar)
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != SHA256:
+        sys.exit(f"{jar} is not TLC 1.7.4. Move it away and run this again.")
+    return jar
+
+
+def find_java(jar, work):
+    mise = Path(os.environ.get("MISE_DATA_DIR") or Path.home() / ".local/share/mise", "installs/java")
+    found = [os.environ.get("JAVA"), shutil.which("java"), *sorted(mise.glob("*/bin/java"), reverse=True)]
+    for n, java in enumerate(filter(None, found)):
+        _, out = run(java, f"-Djava.io.tmpdir={work}", "-cp", jar, "tlc2.TLC", "-metadir",
+                     work / f"java-{n}", "NoSuchModel", cwd=work)
+        if "Running breadth-first search" in out:
+            return java
+    sys.exit("No Java that starts TLC. Install Java 21, or put its path in JAVA.")
+
+
+def model(java, jar, work, number):
+    name, change, rule, expected = RUNS[number]
+    dir = work / f"model-{number}"
+    dir.mkdir()
+    shutil.copy(HERE / "DeletePath.tla", dir)
+    config = (HERE / "DeletePath.cfg").read_text()
+    for constant, value in change.items():
+        config, n = re.subn(rf"(?m)^( *{constant} = ).*$", lambda m: f"{m[1]}{value}", config)
+        assert n == 1, constant
+    config, n = re.subn(r"(?m)^INVARIANT .*$", f"INVARIANT {rule}", config)
+    assert n == 1
+    (dir / "DeletePath.cfg").write_text(config)
+    code, out = run(java, "-XX:+UseParallelGC", "-Xmx1g", f"-Djava.io.tmpdir={dir}", "-cp", jar,
+                 "tlc2.TLC", "-workers", "2", "-metadir", dir / "states", "DeletePath", cwd=dir)
+    if f"Invariant {rule} is violated" in out:
+        steps = re.findall(r"^State \d+: <(\w+(?:\(\"\w+\"\))?)", out, re.M)
+        return name, expected, "breaks", " > ".join(steps[1:])
+    if code == 0 and "No error has been found" in out:
+        states = re.findall(r"(\d+) distinct states found", out)[-1]
+        return name, expected, "holds", f"in all {states} states"
+    sys.exit(f"TLC failed on {name}:\n{out}")
+
+
+def models(java, jar, work):
+    problems = 0
+    with ThreadPoolExecutor(3) as pool:
+        for name, expected, result, detail in pool.map(lambda n: model(java, jar, work, n), range(len(RUNS))):
+            good = result == expected
+            problems += not good
+            word = "ok" if good else "BREAK" if expected == "holds" else "CHANGED"
+            rule = "breaks, as it has to" if good and expected == "breaks" else result
+            print(f"  {word:<8} {name}: {rule}{f' {detail}' if result == 'holds' else ''}")
+            if not good and result == "breaks":
+                print(f"           {detail}")
+    return problems
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["-v"], ["changed"]):
+        sys.exit(__doc__)
+    os.nice(10)
+    sys.stdout.reconfigure(line_buffering=True)
+    changed(required=args == ["changed"])
+    if args == ["changed"]:
+        return
+    temporary = os.environ.get("PROJECT_TMP")
+    with tempfile.TemporaryDirectory(prefix="verify-logtrim-delete.", dir=temporary) as work:
+        work = Path(work).resolve()
+        build(work)
+        jar = tlc_jar()
+        command = [
+            "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+            "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/bin", "/bin",
+            "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+            "--ro-bind", HERE, "/verify/delete", "--ro-bind", HERE.parent / "verify-yapstash", "/verify/verify-yapstash",
+            "--bind", work, "/work", "--chdir", "/work",
+            "--", "/usr/bin/python3", "-B", "/verify/delete/sweep.py", "/work", *args,
+        ]
+        sweep = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 env={"PATH": "/usr/bin:/bin", "HOME": "/work", "LANG": "C.UTF-8"})
+        retries = 0
+        try:
+            print("\nThe design, in every order of steps (DeletePath.tla):")
+            problems = models(find_java(jar, work), jar, work)
+            print("\nThe real logtrim, writes and stops before selected calls (sweep.py):")
+            for line in sweep.stdout:
+                retries += line.startswith("  RETRY ")
+                print(line, end="")
+            sweep.wait()
+        finally:
+            if sweep.poll() is None:
+                sweep.terminate()
+                sweep.wait()
+    if retries:
+        print(f"Maintenance failed on {retries} retries. See RETRY above.")
+    if problems or sweep.returncode or retries:
+        sys.exit("\nFAILED. See \"Interpret failures\" in SKILL.md.")
+    print("\nT3 text and provider checkpoints passed within the checked bounds and quiet period.")
+
+
+if __name__ == "__main__":
+    main()
