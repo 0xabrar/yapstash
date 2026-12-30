@@ -4,7 +4,7 @@ A longer wait protects already settled chats. A command-line override lasts for 
 
 ## Sub-features
 
-- `retention` checks the seven-day default and a new thirty-day setting.
+- `retention` checks the 30-day default and a new 45-day setting.
 - `override` checks an eight-day override and the return to thirty days.
 
 ## How to get to it (user POV)
@@ -15,7 +15,7 @@ Set `retention_days` under `[cleanup]` with `logtrim config edit`. Use `logtrim 
 
 Preconditions: The three Docker chats start settled. No other chat qualifies.
 
-- **Extend the wait.** Run `.agents/skills/verify-logtrim-eligibility/check retention`. The group stays just before day seven, at day seven after the change and one millisecond before day thirty. All three go at day thirty.
+- **Extend the wait.** Run `.agents/skills/verify-logtrim-eligibility/check retention`. The group stays just before day 30, at day 30 after the change and one millisecond before day 45. All three go at day 45.
 - **Override once.** Run `.agents/skills/verify-logtrim-eligibility/check override`. Just before day eight even the override holds. At day eight the saved setting still holds. Passing eight again releases all three.
 
 ## Gotchas

@@ -36,7 +36,7 @@ Write a project's title exactly as T3 Code shows it, including capital letters. 
 
 ## Change how long yapstash waits before deleting
 
-With deletion on, yapstash [waits 7 days](how-it-works.md#the-life-of-a-thread) after a thread is settled or archived in T3 Code before cleaning up its logs. This wait never applies to standalone chats. To wait 2 days instead:
+With deletion on, yapstash [waits 30 days](how-it-works.md#the-life-of-a-thread) after a thread is settled or archived in T3 Code before cleaning up its logs. This wait never applies to standalone chats. To wait 2 days instead:
 
 ```toml
 [cleanup]
@@ -82,7 +82,7 @@ compact_opencode = false
 
 ```toml
 [cleanup]
-retention_days = 7
+retention_days = 30
 guardian_review_days = 1
 
 [sources]

@@ -65,7 +65,7 @@ The [`store` crate's page](../crates/store/README.md) describes the format and t
 
 ## When a chat counts as finished
 
-A chat is finished when its T3 Code thread is settled or archived. The [7-day wait](configuration.md#change-how-long-yapstash-waits-before-deleting) starts on that date, or on the date of the last saved activity if that is later.
+A chat is finished when its T3 Code thread is settled or archived. The [30-day wait](configuration.md#change-how-long-yapstash-waits-before-deleting) starts on that date, or on the date of the last saved activity if that is later.
 
 | Case | What `logtrim` does |
 |---|---|
@@ -84,7 +84,7 @@ A chat that never had a T3 Code thread never counts as finished.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="images/before-deleting-dark.svg">
-    <img src="images/before-deleting-light.svg" width="100%" alt="logtrim deletes the originals of a chat only if it finished at least 7 days ago, isn't running or pinned, and its T3 messages and session IDs match the saved copy. If any answer is no, it keeps the chat and checks again on the next run.">
+    <img src="images/before-deleting-light.svg" width="100%" alt="logtrim deletes the originals of a chat only if it finished at least 30 days ago, isn't running or pinned, and its T3 messages and session IDs match the saved copy. If any answer is no, it keeps the chat and checks again on the next run.">
   </picture>
 </p>
 

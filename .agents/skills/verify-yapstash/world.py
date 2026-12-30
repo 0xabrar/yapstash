@@ -154,7 +154,7 @@ class World:
             [id, project, title, json.dumps(payload), driver],
         )
         native = {
-            "createdAt": iso(ago(12)),
+            "createdAt": iso(ago(42)),
             "nativeThreadRef": {"driver": driver, "nativeId": log, "strength": "strong"},
         }
         self.t3.execute(
@@ -243,14 +243,14 @@ class World:
 
     def codex_forks(self, root, edited):
         fork = self.codex_log(FORK, "/work/homelab",
-                              [("assistant", "Keep port 443 open.", ago(10, 38))], "exec", base=root)
+                              [("assistant", "Keep port 443 open.", ago(40, 38))], "exec", base=root)
         tip = self.codex_log(TIP, "/work/homelab",
-                             [("assistant", "Restrict port 22.", ago(10, 37))], "exec", base=fork)
+                             [("assistant", "Restrict port 22.", ago(40, 37))], "exec", base=fork)
         child = "01a00000-0000-7000-8000-000000000005"
         reply = PORTS_REPLY.replace("22", "23") if edited else PORTS_REPLY
         self.codex_log(child, "/work/homelab",
-                       [("assistant", reply, ago(10, 39)),
-                        ("assistant", "Checked the firewall.", ago(10, 36))],
+                       [("assistant", reply, ago(40, 39)),
+                        ("assistant", "Checked the firewall.", ago(40, 36))],
                        "exec", copy_from=(tip[0], f"{EXEC[-4:]}-2"))
         self.codex.execute("CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, "
                            "child_thread_id TEXT PRIMARY KEY, status TEXT)")
@@ -278,38 +278,38 @@ class World:
 
     def seed(self, forks=None):
         self.tables()
-        old, recent = ago(10), ago(2)
+        old, recent = ago(40), ago(2)
 
         ask = f"Docker won't start on my laptop since the update. The login is password={PASSWORD}"
         fixed = "Fixed. The update removed the overlay2 driver, so I set the storage driver again."
         self.thread("docker", "homelab", "Fix Docker on the laptop", "claudeAgent", DOCKER, old)
         self.claude(DOCKER, "/work/homelab",
-                    [("user", ask, ago(10, 30)),
-                     ("assistant", [{"type": "text", "text": fixed}], ago(10, 5))])
-        self.t3_says("docker", 1, "user", ask, ago(10, 30),
+                    [("user", ask, ago(40, 30)),
+                     ("assistant", [{"type": "text", "text": fixed}], ago(40, 5))])
+        self.t3_says("docker", 1, "user", ask, ago(40, 30),
                      {"driver": "claudeAgent", "nativeId": f"{DOCKER[:8]}-u1"})
-        self.t3_says("docker", 2, "assistant", fixed, ago(10, 5),
+        self.t3_says("docker", 2, "assistant", fixed, ago(40, 5),
                      {"driver": "claudeAgent", "nativeId": f"msg_{DOCKER[:8]}_2:text:0"})
         brief = "Check the Docker daemon log for driver errors."
         report = "The log says overlay2 is missing."
         self.thread("docker-delegate", "homelab", "Read the daemon log", "codex", DELEGATE, old,
                     parent="docker")
         self.codex_log(DELEGATE, "/work/homelab",
-                       [("user", brief, ago(10, 20)), ("assistant", report, ago(10, 10))],
+                       [("user", brief, ago(40, 20)), ("assistant", report, ago(40, 10))],
                        "vscode")
-        self.t3_says("docker-delegate", 1, "user", brief, ago(10, 20),
+        self.t3_says("docker-delegate", 1, "user", brief, ago(40, 20),
                      {"driver": "codex", "nativeId": f"{DELEGATE[-4:]}-1"}, by="agent")
-        self.t3_says("docker-delegate", 2, "assistant", report, ago(10, 10),
+        self.t3_says("docker-delegate", 2, "assistant", report, ago(40, 10),
                      {"driver": "codex", "nativeId": f"{DELEGATE[-4:]}-2"})
 
         brief, report = "Write down what the Docker fix was.", "I wrote it down in docker.md."
         self.thread("docker-notes", "homelab", "Note the fix", "opencode", "ses_docker", old,
                     parent="docker")
         self.session("ses_docker", "Note the fix", "/work/homelab",
-                     [("user", brief, ago(10, 4)), ("assistant", report, ago(10, 3))])
-        self.t3_says("docker-notes", 1, "user", brief, ago(10, 4),
+                     [("user", brief, ago(40, 4)), ("assistant", report, ago(40, 3))])
+        self.t3_says("docker-notes", 1, "user", brief, ago(40, 4),
                      {"driver": "opencode", "nativeId": "msg_ses_docker_1"}, by="agent")
-        self.t3_says("docker-notes", 2, "assistant", report, ago(10, 3),
+        self.t3_says("docker-notes", 2, "assistant", report, ago(40, 3),
                      {"driver": "opencode", "nativeId": "msg_ses_docker_2"})
 
         ask = "Which wallpaper app also changes the lock screen?"
@@ -322,15 +322,15 @@ class World:
             LOCK, "/work/desk",
             [
                 ("user", f"Make the lock screen show the time. The login is password={PASSWORD}",
-                 ago(10, 60)),
+                 ago(40, 60)),
                 ("assistant",
                  [{"type": "thinking", "thinking": THINKING},
                   {"type": "tool_use", "id": "toolu_1", "name": "Bash",
-                   "input": {"command": "cat lockscreen.conf"}}], ago(10, 59)),
+                   "input": {"command": "cat lockscreen.conf"}}], ago(40, 59)),
                 ("user", [{"type": "tool_result", "tool_use_id": "toolu_1",
-                           "content": TOOL_OUTPUT}], ago(10, 58)),
+                           "content": TOOL_OUTPUT}], ago(40, 58)),
                 ("assistant", [{"type": "text", "text": "The lock screen shows the time now."}],
-                 ago(10, 57)),
+                 ago(40, 57)),
             ],
             title="Lock screen clock",
         )
@@ -343,8 +343,8 @@ class World:
         self.claude(TERMINAL, "/work/notes", [("user", "Rename my notes by date", ago(30))])
 
         root = self.codex_log(EXEC, "/work/homelab",
-                              [("user", "List the open ports", ago(10, 40)),
-                               ("assistant", PORTS_REPLY, ago(10, 39))], "exec")
+                              [("user", "List the open ports", ago(40, 40)),
+                               ("assistant", PORTS_REPLY, ago(40, 39))], "exec")
         if forks:
             self.codex_forks(root, forks == "edited")
 

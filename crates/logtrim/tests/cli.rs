@@ -100,7 +100,7 @@ fn standalone_archived_claude_is_checked_and_kept() {
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     let archived = r#"{"cliSessionId":"a","isArchived":true,"archiveSetAtMs":1796122800000}"#;
     std::fs::write(&record, archived).unwrap();
-    let due = ["--now", "2026-12-08T11:00:00Z"];
+    let due = ["--now", "2026-12-31T11:00:00Z"];
 
     assert!(!sync(&home, &db, &["--report"]).0 && !db.exists());
     let (ok, text) = save(&home, &db);
@@ -127,7 +127,7 @@ fn standalone_archived_claude_is_checked_and_kept() {
             "--delete",
             "providers-and-t3",
             "--now",
-            "2026-12-08T10:59:59Z",
+            "2026-12-31T10:59:59Z",
         ],
     );
     assert!(
@@ -216,13 +216,13 @@ fn config_uses_xdg_without_touching_the_archive_and_validates_edits() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success()
-            && text.contains("retention_days = 7")
+            && text.contains("retention_days = 30")
             && text.contains("guardian_review_days = 1")
     );
     assert!(config("check", "").status.success() && !file.exists());
     assert!(config("init", "").status.success() && file.exists());
     assert!(
-        config("edit", "sed -i 's/retention_days = 7/retention_days = 2/'")
+        config("edit", "sed -i 's/retention_days = 30/retention_days = 2/'")
             .status
             .success()
     );

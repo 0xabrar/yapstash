@@ -15,7 +15,8 @@ static SPAWN: RwLock<()> = RwLock::new(());
 const CLAUDE: &str = "c1000000-0000-4000-8000-000000000001";
 const CODEX: &str = "01a00000-0000-7000-8000-000000000001";
 const SETTLED: &str = "2026-12-01T11:00:00Z";
-const DUE: &str = "2026-12-08T11:00:00Z";
+const JUST_BEFORE: &str = "2026-12-31T10:59:59.999Z";
+const DUE: &str = "2026-12-31T11:00:00Z";
 
 struct World {
     dir: tempfile::TempDir,
@@ -331,7 +332,7 @@ fn a_retained_thread_can_continue_and_later_be_deleted() -> Result<()> {
     world.clean("2027-01-01T11:00:00Z");
     assert!(!world.is_deleted("t3:main")?);
     world.settle("main", "2027-01-02T11:00:00Z")?;
-    world.clean("2027-01-10T11:00:00Z");
+    world.clean("2027-02-01T11:00:00Z");
     assert!(world.is_deleted("t3:main")?);
     assert_eq!(
         world.texts("t3:main")?,
@@ -341,21 +342,21 @@ fn a_retained_thread_can_continue_and_later_be_deleted() -> Result<()> {
 }
 
 #[test]
-fn the_seven_days_begin_anew_whenever_a_chat_is_settled_again() -> Result<()> {
-    for reopened in ["2026-12-07T11:00:00Z", DUE, "2026-12-09T09:00:00Z"] {
+fn the_thirty_days_begin_anew_whenever_a_chat_is_settled_again() -> Result<()> {
+    for reopened in ["2026-12-30T11:00:00Z", DUE, "2027-01-01T09:00:00Z"] {
         let world = World::new()?;
         world.family()?;
         world.settle("main", SETTLED)?;
-        world.clean("2026-12-08T10:59:59.999Z");
+        world.clean(JUST_BEFORE);
         assert!(world.is_there(), "one moment too early");
         world.reopen("main", reopened)?;
-        world.clean("2026-12-09T11:00:00Z");
+        world.clean("2027-01-01T11:00:00Z");
         world.clean("2027-12-09T11:00:00Z");
         assert!(world.is_there(), "reopened at {reopened}");
-        world.settle("main", "2026-12-10T11:00:00Z")?;
-        world.clean("2026-12-17T10:59:59.999Z");
+        world.settle("main", "2027-01-02T11:00:00Z")?;
+        world.clean("2027-02-01T10:59:59.999Z");
         assert!(world.is_there(), "settled again");
-        world.clean("2026-12-17T11:00:00Z");
+        world.clean("2027-02-01T11:00:00Z");
         assert!(!world.is_there() && world.is_deleted("t3:main")?);
     }
     Ok(())
@@ -424,9 +425,9 @@ fn the_wait_starts_on_the_day_t3_code_settled_the_chat_by_itself() -> Result<()>
     world.family()?;
     world.settle_by_itself("main", SETTLED, "2026-12-08T11:00:00.000Z")?;
     world.clean("2026-12-08T12:00:00Z");
-    world.clean("2026-12-15T10:59:59.999Z");
+    world.clean("2027-01-07T10:59:59.999Z");
     assert!(world.is_there(), "one moment too early");
-    world.clean("2026-12-15T11:00:00Z");
+    world.clean("2027-01-07T11:00:00Z");
     assert!(!world.is_there() && world.is_deleted("t3:main")?);
     Ok(())
 }
@@ -440,12 +441,12 @@ fn only_the_last_time_a_chat_was_settled_counts() -> Result<()> {
     world.clean("2027-01-09T11:00:00Z");
     assert!(world.is_there(), "reopened");
     world.settle("main", "2027-01-10T11:00:00Z")?;
-    world.clean("2027-01-17T10:59:59.999Z");
+    world.clean("2027-02-09T10:59:59.999Z");
     assert!(world.is_there(), "settled by hand");
     world.settle_by_itself("main", "2027-01-11T11:00:00Z", "2027-01-18T11:00:00.000Z")?;
-    world.clean("2027-01-25T10:59:59.999Z");
+    world.clean("2027-02-17T10:59:59.999Z");
     assert!(world.is_there(), "settled by itself again");
-    world.clean("2027-01-25T11:00:00Z");
+    world.clean("2027-02-17T11:00:00Z");
     assert!(!world.is_there());
     Ok(())
 }
@@ -455,11 +456,11 @@ fn what_t3_code_did_not_do_to_this_chat_does_not_delay_it() -> Result<()> {
     let world = World::new()?;
     world.family()?;
     world.settle("main", SETTLED)?;
-    let later = "2026-12-08T10:00:00.000Z";
+    let later = "2026-12-31T10:00:00.000Z";
     world.command("main", "thread.auto-settle", later, "rejected")?;
     world.command("main", "thread.visit", later, "accepted")?;
     world.command("stays", "thread.auto-settle", later, "accepted")?;
-    world.clean("2026-12-08T10:59:59.999Z");
+    world.clean(JUST_BEFORE);
     assert!(world.is_there(), "one moment too early");
     world.clean(DUE);
     assert!(!world.is_there());
@@ -476,44 +477,44 @@ fn archiving_counts_like_settling_and_undoing_it_like_reopening() -> Result<()> 
         world.t3.execute(sql, [at])
     };
     archive(Some(SETTLED))?;
-    world.clean("2026-12-08T10:59:59.999Z");
+    world.clean(JUST_BEFORE);
     archive(None)?;
     world.clean(DUE);
     assert!(world.is_there());
-    archive(Some("2026-12-09T00:00:00Z"))?;
-    world.clean("2026-12-15T23:59:59.999Z");
+    archive(Some("2027-01-01T00:00:00Z"))?;
+    world.clean("2027-01-30T23:59:59.999Z");
     assert!(world.is_there());
-    world.clean("2026-12-16T00:00:00Z");
+    world.clean("2027-01-31T00:00:00Z");
     assert!(!world.is_there());
     Ok(())
 }
 
 #[test]
-fn seven_days_are_as_long_in_every_time_zone() -> Result<()> {
+fn thirty_days_are_as_long_in_every_time_zone() -> Result<()> {
     let cases = [
         (
             "America/New_York",
             "2027-03-10T05:00:00.000Z",
-            "2027-03-17T04:59:59.999Z",
-            "2027-03-17T05:00:00Z",
+            "2027-04-09T04:59:59.999Z",
+            "2027-04-09T05:00:00Z",
         ),
         (
             "Europe/Berlin",
             "2027-03-24T22:59:59.999Z",
-            "2027-03-31T22:59:59.998Z",
-            "2027-03-31T22:59:59.999Z",
+            "2027-04-23T22:59:59.998Z",
+            "2027-04-23T22:59:59.999Z",
         ),
         (
             "Europe/Berlin",
             "2027-10-28T00:00:00.000Z",
-            "2027-11-03T23:59:59.999Z",
-            "2027-11-04T00:00:00Z",
+            "2027-11-26T23:59:59.999Z",
+            "2027-11-27T00:00:00Z",
         ),
         (
             "Pacific/Kiritimati",
             "2026-12-31T23:59:59.999Z",
-            "2027-01-07T23:59:59.998Z",
-            "2027-01-08T13:59:59.999+14:00",
+            "2027-01-30T23:59:59.998Z",
+            "2027-01-31T13:59:59.999+14:00",
         ),
     ];
     for (zone, settled, early, due) in cases {
@@ -536,7 +537,7 @@ fn a_clock_that_is_wrong_for_a_night_does_no_harm() -> Result<()> {
     world.settle("main", SETTLED)?;
     world.clean("1970-01-01T00:00:01Z");
     world.clean("2026-12-05T04:00:00Z");
-    world.clean("2026-12-08T04:00:00Z");
+    world.clean("2026-12-31T04:00:00Z");
     world.clean("2026-12-02T04:00:00Z");
     assert!(world.is_there());
     let archived: bool = world.codex.query_row(
@@ -689,7 +690,7 @@ fn a_log_that_was_only_touched_is_deleted_a_night_later_at_the_latest() -> Resul
     world.save();
     touch(1_790_000_100)?;
     world.logtrim(&["sync", "--delete", "providers-and-t3", "--now", DUE]);
-    world.clean("2026-12-09T11:00:00Z");
+    world.clean("2027-01-01T11:00:00Z");
     assert!(!log.exists());
     assert!(has(&world.texts("t3:main")?, "Asked in main"));
     Ok(())

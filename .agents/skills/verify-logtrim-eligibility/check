@@ -21,6 +21,8 @@ sys.path.insert(0, str(CONTROL.parent))
 import world
 
 DAY = timedelta(days=1)
+DEFAULT_DAYS = 30
+WAIT = DEFAULT_DAYS * DAY
 MS = timedelta(milliseconds=1)
 FAMILY = ("docker", "docker-delegate", "docker-notes")
 WAITING = "still within the retention period"
@@ -80,7 +82,7 @@ class Run:
         self.home = home
         self.evidence = evidence
         self.db = home / world.T3_DB
-        self.start = datetime.now(timezone.utc).replace(microsecond=0) - 8 * DAY
+        self.start = datetime.now(timezone.utc).replace(microsecond=0) - WAIT - DAY
 
     def note(self, line):
         with (self.evidence / "steps.txt").open("a") as out:
@@ -109,7 +111,7 @@ class Run:
         if days is not None:
             text += f"\n[cleanup]\nretention_days = {days}"
         self.call("settings", text)
-        self.days = days or 7
+        self.days = days or DEFAULT_DAYS
 
     def check(self, label, when, reason=None, override=None, *, reopen_after_preview=False):
         print(f"  {label} at {world.iso(when)}: {reason or 'due'}", flush=True)
@@ -173,10 +175,10 @@ class Run:
 def retention(run):
     start = run.start
     run.settle(start)
-    run.check("default", start + 7 * DAY - MS, WAITING)
-    run.settings(30)
-    run.check("extended", start + 7 * DAY, WAITING)
-    run.boundary(start + 30 * DAY)
+    run.check("default", start + WAIT - MS, WAITING)
+    run.settings(45)
+    run.check("extended", start + WAIT, WAITING)
+    run.boundary(start + 45 * DAY)
 
 
 def override(run):
@@ -191,13 +193,14 @@ def override(run):
 def reopen(run):
     start = run.start
     run.settle(start)
-    run.check("first-settlement", start + 7 * DAY - MS, WAITING)
-    run.check("stale-preview", start + 7 * DAY, reopen_after_preview=True)
-    run.check("reopened", start + 8 * DAY, OPEN)
-    run.change(settledAt=world.iso(start + 7 * DAY), settledOverride="settled")
-    run.check("tied-reopen", start + 14 * DAY, OPEN)
-    run.settle(start + 15 * DAY)
-    run.boundary(start + 22 * DAY)
+    run.check("first-settlement", start + WAIT - MS, WAITING)
+    run.check("stale-preview", start + WAIT, reopen_after_preview=True)
+    run.check("reopened", start + WAIT + DAY, OPEN)
+    run.change(settledAt=world.iso(start + WAIT), settledOverride="settled")
+    run.check("tied-reopen", start + 2 * WAIT, OPEN)
+    settled = start + 2 * WAIT + DAY
+    run.settle(settled)
+    run.boundary(settled + WAIT)
 
 
 def automatic(run):
@@ -205,7 +208,7 @@ def automatic(run):
     accepted = run.start + 4 * DAY
     run.fixture("INSERT INTO orchestration_command_receipts VALUES "
                 "('auto', 'thread', 'docker', 'thread.auto-settle', ?, 'accepted')", world.iso(accepted))
-    run.boundary(accepted + 7 * DAY)
+    run.boundary(accepted + WAIT)
 
 
 def archive(run):
@@ -216,20 +219,22 @@ def archive(run):
         run.change(archivedAt=at)
 
     set_archive(world.iso(run.start))
-    run.check("archived", run.start + 7 * DAY - MS, WAITING)
+    run.check("archived", run.start + WAIT - MS, WAITING)
     set_archive(None)
-    run.check("unarchived", run.start + 7 * DAY, "pinned")
+    run.check("unarchived", run.start + WAIT, "pinned")
     run.change(pinnedAt=None)
-    run.check("unarchived-unpinned", run.start + 7 * DAY, OPEN)
-    set_archive(world.iso(run.start + 8 * DAY))
-    run.boundary(run.start + 15 * DAY)
+    run.check("unarchived-unpinned", run.start + WAIT, OPEN)
+    archived = run.start + WAIT + DAY
+    set_archive(world.iso(archived))
+    run.boundary(archived + WAIT)
 
 
 def family(run):
     run.settle(run.start)
-    run.settle(run.start + 6 * DAY, "docker-delegate")
-    run.check("parent-due", run.start + 7 * DAY, WAITING)
-    run.boundary(run.start + 13 * DAY)
+    settled = run.start + 6 * DAY
+    run.settle(settled, "docker-delegate")
+    run.check("parent-due", run.start + WAIT, WAITING)
+    run.boundary(settled + WAIT)
 
 
 def activity(run):
@@ -239,18 +244,19 @@ def activity(run):
         stamp, = conn.execute("SELECT max(created_at) FROM orchestration_v2_projection_messages "
                               "WHERE thread_id='docker'").fetchone()
     latest = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    require(latest > run.start + 7 * DAY, "Missing late message")
-    run.boundary(latest + 7 * DAY)
+    require(latest > run.start + WAIT, "Missing late message")
+    run.boundary(latest + WAIT)
 
 
 def provider(run):
-    run.settle(run.start)
+    settled = run.start + 2 * DAY
+    run.settle(settled)
     run.call("say", "claude:" + world.DOCKER, "Providerledger")
     path = world.claude_path(run.home, world.DOCKER)
     last = json.loads(path.read_text().splitlines()[-1])
     latest = datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00"))
-    require(latest > run.start + 7 * DAY, "Missing late provider message")
-    run.boundary(latest + 7 * DAY)
+    require(settled < latest < settled + WAIT, "Expected a Claude-only message during the wait")
+    run.boundary(settled + WAIT)
     found = run.call("run", "--", "yapstash", "search", "Providerledger", "--kind", "all", "--json")
     data = json.loads(found.split("--- stdout\n", 1)[1].split("--- stderr", 1)[0])
     require(data["complete"] and data["message_count"] == 0 and "unreadable_records" not in data
@@ -260,14 +266,14 @@ def provider(run):
 def imported(run):
     run.settle(run.start)
     run.change(historyOrigin="v1_import", lastVisitedAt=None)
-    due = run.start + 7 * DAY
+    due = run.start + WAIT
     run.check("unvisited", due, OPEN)
     run.change(lastVisitedAt=world.iso(due))
     run.check("visited", due)
 
 
 def holds(run):
-    due = run.start + 7 * DAY
+    due = run.start + WAIT
     run.settle(run.start)
     for field, value, reason in [
         ("pinnedAt", world.iso(due), "pinned"),

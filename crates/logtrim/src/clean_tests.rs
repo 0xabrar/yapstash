@@ -16,7 +16,7 @@ const HOUR: i64 = 60 * 60 * 1000;
 const START_OF_2026_12_01: i64 = 1_796_083_200_000;
 const PID_THAT_CANNOT_EXIST: u32 = u32::MAX;
 const FINISHED: i64 = START_OF_2026_12_01 + 11 * HOUR;
-const DUE: i64 = FINISHED + 7 * DAY;
+const DUE: i64 = FINISHED + 30 * DAY;
 
 const CLAUDE: &str = "c1000000-0000-4000-8000-000000000001";
 const CODEX: &str = "01a00000-0000-7000-8000-000000000001";
@@ -1775,7 +1775,7 @@ fn a_message_during_provider_archive_keeps_the_t3_thread() -> Result<()> {
     let wrote = Cell::new(false);
     let deleters = around(&world, move |step| {
         if step == "after archive" && !wrote.replace(true) {
-            append(&log, &claude_line_at("2026-12-08T11:00:00Z", "Late reply")).unwrap();
+            append(&log, &claude_line_at("2026-12-31T11:00:00Z", "Late reply")).unwrap();
         }
     });
     let done = world.clean_with(DUE, deleters)?;
@@ -1795,7 +1795,7 @@ fn a_provider_write_during_cleanup_defers_removal_to_the_next_run() -> Result<()
     let world = World::new()?;
     world.add_family()?;
     let log = world.project().join(format!("{CLAUDE}.jsonl"));
-    let line = claude_line_at("2026-12-08T11:00:00Z", "Just in time");
+    let line = claude_line_at("2026-12-31T11:00:00Z", "Just in time");
     let (to, text) = (log.clone(), line);
     let deleters = around(&world, move |step| {
         if step == "after t3:main" {
@@ -1835,7 +1835,7 @@ fn provider_content_cannot_override_t3_settlement_or_supply_text() -> Result<()>
     append(&world.home().join(codex), &format!("{NEW_IN_CODEX}\n{{"))?;
     append(
         &claude,
-        &claude_line_at("2026-12-08T11:00:00Z", "Provider only"),
+        &claude_line_at("2026-12-31T11:00:00Z", "Provider only"),
     )?;
     append(&claude, &format!("{NEW_IN_CLAUDE}\n{{"))?;
     let done = world.clean(DUE)?;

@@ -18,7 +18,7 @@ from world import CODEX_DB, OPENCODE_DB, T3_DB, TOKEN, FakeT3, World, ago, iso, 
 WORK = Path(sys.argv[1])
 LATE = "Written while logtrim was deleting"
 AGAIN = "Written after logtrim was stopped"
-AFTER_WAIT = iso(ago(-30))
+AFTER_WAIT = iso(ago(-40))
 CLAUDE = "c1a00000-0000-4000-8000-000000000001"
 CODEX = "01a00000-0000-7000-8000-000000000001"
 CHILD = "01a00000-0000-7000-8000-000000000002"
@@ -26,8 +26,8 @@ LOG = f".claude/projects/-work-homelab/{CLAUDE}.jsonl"
 CODEX_LOG = f".codex/sessions/rollout-*-{CODEX}.jsonl"
 COPY = f".claude/projects/-work-elsewhere/{CLAUDE}.jsonl"
 AGENTS = f".claude/projects/-work-homelab/{CLAUDE}/subagents"
-SAID = [("user", "Question about Docker", ago(10, 9)),
-        ("assistant", [{"type": "text", "text": "Answer about Docker"}], ago(10, 8))]
+SAID = [("user", "Question about Docker", ago(40, 9)),
+        ("assistant", [{"type": "text", "text": "Answer about Docker"}], ago(40, 8))]
 
 
 STUBS = {
@@ -117,8 +117,8 @@ NEW_CHILD = (f'for f in "$PAUSE_HOME"/home/.codex/sessions/rollout-*-{CODEX}.jso
 
 def claude(world):
     world.claude(CLAUDE, "/work/homelab", SAID)
-    world.claude_app(CLAUDE, archived=ago(10))
-    agent = json.loads(claude_line("Report about Docker")) | {"timestamp": iso(ago(10, 8))}
+    world.claude_app(CLAUDE, archived=ago(40))
+    agent = json.loads(claude_line("Report about Docker")) | {"timestamp": iso(ago(40, 8))}
     path = world.home / AGENTS / "agent-a1.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(agent) + "\n")
@@ -141,15 +141,15 @@ def codex(world):
 
 
 def t3(world, driver, log):
-    world.thread("docker", "homelab", "Docker", driver, log, settled=ago(10))
+    world.thread("docker", "homelab", "Docker", driver, log, settled=ago(40))
     for n, (role, text, when) in enumerate(SAID, 1):
         text = text if role == "user" else text[0]["text"]
         world.t3_says("docker", n, role, text, when)
     if driver == "claudeAgent":
-        world.t3_says("docker", 4, "assistant", "Report about Docker", ago(10, 6))
+        world.t3_says("docker", 4, "assistant", "Report about Docker", ago(40, 6))
     elif driver == "codex":
-        world.t3_says("docker", 4, "user", "Question about ports", ago(10, 6))
-        world.t3_says("docker", 5, "assistant", "Answer about ports", ago(10, 5))
+        world.t3_says("docker", 4, "user", "Question about ports", ago(40, 6))
+        world.t3_says("docker", 5, "assistant", "Answer about ports", ago(40, 5))
 
 
 def t3_claude(world):
@@ -169,8 +169,8 @@ def t3_codex(world):
 
 def t3_child(world):
     t3_codex(world)
-    world.t3_says("docker", 6, "assistant", "Child checked ports", ago(10, 4))
-    _, path, _ = world.codex_log(CHILD, "/work/homelab", [("assistant", "Child checked ports", ago(10))], "exec")
+    world.t3_says("docker", 6, "assistant", "Child checked ports", ago(40, 4))
+    _, path, _ = world.codex_log(CHILD, "/work/homelab", [("assistant", "Child checked ports", ago(40))], "exec")
     lines = path.read_text().splitlines()
     meta = json.loads(lines[0])
     meta["payload"]["parent_thread_id"] = CODEX
@@ -180,8 +180,8 @@ def t3_child(world):
 def t3_opencode(world):
     world.opencode.execute("DROP TABLE session")
     world.session("ses_docker", "Docker", "/work/homelab",
-                  [("user", "Question about Docker", ago(10, 9)),
-                   ("assistant", "Answer about Docker", ago(10, 8))])
+                  [("user", "Question about Docker", ago(40, 9)),
+                   ("assistant", "Answer about Docker", ago(40, 8))])
     t3(world, "opencode", "ses_docker")
 
 
@@ -614,7 +614,7 @@ def create(chats, fixture):
     world.tables()
     fixture(world)
     if fixture not in RETRIES:
-        world.t3_says("docker", 3, "assistant", "Only in T3", ago(10, 7))
+        world.t3_says("docker", 3, "assistant", "Only in T3", ago(40, 7))
     for db in [world.t3, world.codex, world.opencode]:
         db.close()
     (dir / "trace").write_text("")

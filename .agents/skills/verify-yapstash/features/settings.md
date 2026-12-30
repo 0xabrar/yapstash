@@ -23,12 +23,12 @@ Preconditions:
 
 - `control-yapstash run -- logtrim sync` exited with 0. There is no settings file yet.
 
-- **Defaults.** Run `control-yapstash run --label show -- logtrim config show`. It says `absent, using defaults`, `retention_days = 7` and `guardian_review_days = 1`. Under `[maintenance]`, both `archive_finished_chats` and `compact_opencode` are true.
+- **Defaults.** Run `control-yapstash run --label show -- logtrim config show`. It says `absent, using defaults`, `retention_days = 30` and `guardian_review_days = 1`. Under `[maintenance]`, both `archive_finished_chats` and `compact_opencode` are true.
 - **Create.** Run `control-yapstash run --label init -- logtrim config init`. It prints `Saved` and the path. The same command again fails with `already exists`.
-- **Edit.** Run `control-yapstash run --label edit --env "VISUAL=sed -i 's/retention_days = 7/retention_days = 14/'" -- logtrim config edit`. It prints `Saved`.
-- **The wait counts.** Run `control-yapstash run --label wait-14 -- logtrim sync --report --delete providers-and-t3`. The first line includes `finished chats 14`. No chats are due. The Docker group is 10 days old.
+- **Edit.** Run `control-yapstash run --label edit --env "VISUAL=sed -i 's/retention_days = 30/retention_days = 45/'" -- logtrim config edit`. It prints `Saved`.
+- **The wait counts.** Run `control-yapstash run --label wait-45 -- logtrim sync --report --delete providers-and-t3`. The first line includes `finished chats 45`. No chats are due. The Docker group is 40 days old.
 - **Separate waits.** Run `control-yapstash run --label override -- logtrim sync --report --delete providers-and-t3 --retention-days 7 --guardian-review-days 3`. Expect `finished chats 7, Codex guardian reviews 3` and 3 chats due. Standalone chats stay for either wait. This checks the override. There are no guardian reviews in the fixture.
-- **A wrong edit.** Run `control-yapstash run --label bad-edit --env "VISUAL=sed -i 's/retention_days/typo/'" -- logtrim config edit`. It says `invalid edit, settings unchanged` and where the draft is, with exit code 1. `control-yapstash run --label unchanged -- logtrim config show` still has `retention_days = 14`.
+- **A wrong edit.** Run `control-yapstash run --label bad-edit --env "VISUAL=sed -i 's/retention_days/typo/'" -- logtrim config edit`. It says `invalid edit, settings unchanged` and where the draft is, with exit code 1. `control-yapstash run --label unchanged -- logtrim config show` still has `retention_days = 45`.
 - **Leave out a project.** Run `control-yapstash run --label exclude --env "VISUAL=sed -i 's/exclude_projects = ./exclude_projects = [\"Homelab\"/'" -- logtrim config edit`, then `control-yapstash run --label excluded -- logtrim sync --report --delete providers-and-t3`. The Docker thread is no longer listed, and `3` chats stay as `excluded by configuration`.
 - **A broken file.** Run `control-yapstash settings 'delete = true'`, then `control-yapstash run --label check -- logtrim config check` and `control-yapstash run --label broken --t3 -- logtrim sync --delete providers-and-t3`. Both fail with `invalid`, the path of the file and `unknown field`, with exit code 1. `control-yapstash originals --label still-there` shows that nothing went.
 

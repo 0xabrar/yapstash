@@ -406,8 +406,8 @@ def link_forks(options):
     if not w.codex.execute("SELECT 1 FROM threads WHERE id = ?", [world.TIP]).fetchone():
         fail("launch with --forks matching or --forks edited first")
     for name, session in (("ports", world.EXEC), ("firewall", world.FORK), ("restrict", world.TIP)):
-        w.thread(name, "homelab", name, "codex", session, world.ago(10))
-        w.t3_says(name, 1, "assistant", world.PORTS_REPLY, world.ago(10, 39),
+        w.thread(name, "homelab", name, "codex", session, world.ago(40))
+        w.t3_says(name, 1, "assistant", world.PORTS_REPLY, world.ago(40, 39),
                   {"driver": "codex", "nativeId": f"{world.EXEC[-4:]}-2"})
 
 
@@ -470,7 +470,7 @@ def check(_):
         ], 3):
             w.t3.execute("INSERT INTO orchestration_v2_projection_turn_items "
                          "VALUES (?, 'docker', 'pt-docker', ?, ?, 'completed', ?, ?, NULL)",
-                         (f"excluded-{n}", n, kind, world.iso(world.ago(10, 4)), json.dumps(payload)))
+                         (f"excluded-{n}", n, kind, world.iso(world.ago(40, 4)), json.dumps(payload)))
         before = verify("originals", "--label", "before")
         verify("run", "--", "logtrim", "sync",
                expect=["Tracking 9 chats across 13 originals", "T3 entries in chats awaiting cleanup: 7"])
@@ -593,10 +593,10 @@ def check_index(run, verify):
 def check_interrupted_reply(w, verify):
     session = "01a00000-0000-7000-8000-000000000090"
     prompt, reply = "Check the backup drive.", "The backup finished at midnight."
-    start = world.ago(12, 2)
-    turns = [("user", prompt, start), ("assistant", reply, world.ago(12))]
+    start = world.ago(42, 2)
+    turns = [("user", prompt, start), ("assistant", reply, world.ago(42))]
     _, path, _ = w.codex_log(session, "/work/homelab", turns, "vscode")
-    w.thread("restart", "homelab", "Check backups", "codex", session, world.ago(10))
+    w.thread("restart", "homelab", "Check backups", "codex", session, world.ago(40))
     w.t3_says("restart", 1, "user", prompt, start, {"driver": "codex", "nativeId": f"{session[-4:]}-1"})
     log = path.read_bytes()
     cut = log.index(reply.encode()) + len(reply) // 2

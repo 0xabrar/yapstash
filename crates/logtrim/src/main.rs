@@ -46,7 +46,7 @@ enum Command {
 #[command(group(ArgGroup::new("freeing").args(["delete", "report"]).multiple(true)))]
 struct Sync {
     /// After saving, clean up chats settled or archived in T3 Code after the wait
-    /// (default 7 days). Standalone logs stay on disk. By default, archive eligible
+    /// (default 30 days). Standalone logs stay on disk. By default, archive eligible
     /// Claude and Codex chats before deletion and compact idle OpenCode storage
     #[arg(long, value_enum, value_name = "MODE")]
     delete: Option<DeleteMode>,

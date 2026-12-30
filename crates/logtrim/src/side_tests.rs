@@ -159,7 +159,7 @@ fn a_side_without_its_thread_goes_only_if_the_records_of_its_deletion_agree() ->
             }
         }
         w.t3.execute(
-            "UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-08T11:00:00Z' WHERE thread_id IN ('root','side')",
+            "UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-31T11:00:00Z' WHERE thread_id IN ('root','side')",
             [],
         )?;
         match case {
@@ -167,7 +167,7 @@ fn a_side_without_its_thread_goes_only_if_the_records_of_its_deletion_agree() ->
             "fork" => w.set("side", json!({"lineage":{"sideChat":false}}))?,
             "reopened" => w.set("root", json!({"unsettledAt":"2026-12-02T11:00:00Z"}))?,
             "different time" => {
-                w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-09T11:00:00Z' WHERE thread_id='side'",[])?;
+                w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='2027-01-01T11:00:00Z' WHERE thread_id='side'",[])?;
             }
             _ => {}
         }
@@ -314,7 +314,7 @@ fn old_finish_does_not_survive_lineage_changes() -> Result<()> {
                 json!({"lineage":{"sideChat":false,"relationshipToParent":"subagent"}}),
             )?,
             "missing" => {
-                w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-08T11:00:00Z' WHERE thread_id IN ('root','side')",[])?;
+                w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-31T11:00:00Z' WHERE thread_id IN ('root','side')",[])?;
             }
             _ => unreachable!(),
         }
@@ -343,7 +343,7 @@ fn two_threads_sharing_a_log_wait_for_the_later_settlement() -> Result<()> {
 #[test]
 fn a_live_descendant_below_a_deleted_side_blocks_the_root() -> Result<()> {
     let w = pair()?;
-    w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-08T11:00:00Z' WHERE thread_id='side'",[])?;
+    w.t3.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-31T11:00:00Z' WHERE thread_id='side'",[])?;
     w.save()?;
     w.thread(
         "nested",
@@ -374,7 +374,7 @@ fn nested_sides_require_the_entire_deleted_chain() -> Result<()> {
         });
         assert!(catch_unwind(AssertUnwindSafe(|| w.clean_with(DUE, deleters))).is_err());
         w.t3.execute_batch("INSERT INTO orchestration_v2_projection_threads SELECT * FROM original;
-            UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-08T11:00:00Z' WHERE thread_id != 'open'")?;
+            UPDATE orchestration_v2_projection_threads SET deleted_at='2026-12-31T11:00:00Z' WHERE thread_id != 'open'")?;
         if changed {
             w.set("root", json!({"unsettledAt":"2026-12-02T11:00:00Z"}))?;
         }

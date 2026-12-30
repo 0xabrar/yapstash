@@ -270,8 +270,8 @@ def paired(run):
     w = world.World(run.home)
     thread = "ledger"
     session = "7c7e1100-0000-4000-8000-000000000003"
-    when, later = world.ago(13), world.ago(12)
-    w.thread(thread, "desk", "Repeated instructions", "claudeAgent", session, world.ago(9))
+    when, later = world.ago(43), world.ago(42)
+    w.thread(thread, "desk", "Repeated instructions", "claudeAgent", session, world.ago(39))
     w.claude(session, "/work/desk", [("user", "Repeatledger", when),
                                      ("user", "Repeatledger", later)])
     for n, at in enumerate([when, later], 1):
@@ -282,12 +282,12 @@ def paired(run):
     run.expect("Repeatledger", 0)
     run.expect("443", 0)
     run.note("switch to the already saved Codex session and retain Claude")
-    native = {"createdAt": world.iso(world.ago(11)),
+    native = {"createdAt": world.iso(world.ago(41)),
               "nativeThreadRef": {"driver": "codex", "nativeId": world.EXEC, "strength": "strong"}}
     w.t3.execute("INSERT INTO orchestration_v2_projection_provider_threads "
                  "VALUES ('pt-second', ?, ?, 'codex', 'idle')", (thread, json.dumps(native)))
     run.call("t3-set", thread, json.dumps({"modelSelection": {"instanceId": "codex"}}))
-    w.t3_says(thread, 3, "assistant", "Switchedledger", world.ago(10))
+    w.t3_says(thread, 3, "assistant", "Switchedledger", world.ago(40))
     w.t3.execute("UPDATE orchestration_v2_projection_turn_items SET provider_thread_id='pt-second' "
                  "WHERE turn_item_id='item-ledger-m3'")
     run.sync()

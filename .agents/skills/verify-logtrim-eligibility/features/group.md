@@ -17,9 +17,9 @@ Finish a T3 thread and its delegates at different times, add a message, pin or s
 
 Preconditions: Both delegates are attached to the Docker thread. No outside owner or unreadable log blocks the group.
 
-- **Later delegate.** Run `.agents/skills/verify-logtrim-eligibility/check family`. The Codex delegate finishes six days later. The group stays at day seven and until day thirteen.
-- **Later activity.** Run `.agents/skills/verify-logtrim-eligibility/check activity`. The parent has a new message after its original deadline. Expect seven full days from that message.
-- **Provider activity.** Run `.agents/skills/verify-logtrim-eligibility/check provider`. A new Claude message holds the Docker group until exactly seven days after that message. After deletion the T3 messages are searchable and Providerledger returns zero matches.
+- **Later delegate.** Run `.agents/skills/verify-logtrim-eligibility/check family`. The Codex delegate finishes six days later. The group stays at day 30 and becomes eligible at day 36.
+- **Later activity.** Run `.agents/skills/verify-logtrim-eligibility/check activity`. The parent has a new message after its original deadline. Expect 30 full days from that message.
+- **Provider activity.** Run `.agents/skills/verify-logtrim-eligibility/check provider`. A message recorded only by Claude leaves the deadline at 30 days after T3 settlement. After deletion the T3 messages are searchable and Providerledger returns zero matches.
 - **Temporary holds.** Run `.agents/skills/verify-logtrim-eligibility/check holds`. At the deadline, check T3 and Codex pins, a snooze, a pull request with open or unknown status, an open Codex session, a schedule and a running task in turn. Each protects the whole group for the stated reason. The same deadline releases the group once all clear.
 
 ## Gotchas

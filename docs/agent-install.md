@@ -204,7 +204,7 @@ If the computer misses a day, the next run saves what is still in T3 Code. `logt
 
 Do this step only after every earlier step works.
 
-1. Run `logtrim config show`, and tell the user how long `logtrim` waits before it deletes a finished chat (7 days by default) and a guardian review (1 day by default). In a guardian review, Codex asks a model whether a command may run.
+1. Run `logtrim config show`, and tell the user how long `logtrim` waits before it deletes a finished chat (30 days by default) and a guardian review (1 day by default). In a guardian review, Codex asks a model whether a command may run.
 2. Ask the user how long to keep the original logs. To preview another wait, run `logtrim sync --report --retention-days N`.
 3. If the user chooses another wait, [change the setting](configuration.md#change-how-long-yapstash-waits-before-deleting).
 4. If the user's terminal sets `XDG_CONFIG_HOME`, set it to the same value for the daily run.
@@ -218,7 +218,7 @@ Do this step only after every earlier step works.
 
 Then explain what deletion does. Leave out anything that the user's settings turn off:
 
-- `logtrim` deletes eligible provider sessions 7 days after the user settles or archives the thread in T3 Code, or after the wait they chose. If T3 Code settles the thread by itself, the wait starts on that day.
+- `logtrim` deletes eligible provider sessions 30 days after the user settles or archives the thread in T3 Code, or after the wait they chose. If T3 Code settles the thread by itself, the wait starts on that day.
 - With `--delete providers`, the user can still read and search the thread in T3 Code. Continuing the conversation may require a fresh provider session. Anything recorded only in a provider log disappears with it.
 - With `--delete providers-and-t3`, the user can search the saved messages with `yapstash` but can't reopen the thread. The archive omits tool calls, output, images, and reasoning.
 - `logtrim` archives matching Claude and Codex chats after the wait, once it has verified session ownership and the saved T3 Code messages. Cleanup can finish with ChatGPT closed. A deleted entry may stay in its sidebar until the app refreshes.

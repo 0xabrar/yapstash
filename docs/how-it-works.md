@@ -3,7 +3,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="images/how-it-helps-dark.svg">
-    <img src="images/how-it-helps-light.svg" width="100%" alt="Every day, yapstash saves the words from your T3 Code threads. You can then ask any agent: how did we fix Docker on my laptop? Seven days after you're done with a thread, the thread and its Claude, Codex, or OpenCode log are deleted, and you get the gigabytes back.">
+    <img src="images/how-it-helps-light.svg" width="100%" alt="Every day, yapstash saves the words from your T3 Code threads. You can then ask any agent: how did we fix Docker on my laptop? 30 days after you're done with a thread, the thread and its Claude, Codex, or OpenCode log are deleted, and you get the gigabytes back.">
   </picture>
 </p>
 
@@ -32,13 +32,13 @@ The diagrams show cleanup with `--delete providers-and-t3`. Use `--delete provid
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="images/life-of-a-thread-dark.svg">
-    <img src="images/life-of-a-thread-light.svg" width="100%" alt="While a thread is in use, it is saved every day. After you settle it, it is still on your disk. 7 days later it is deleted, but you can still search it.">
+    <img src="images/life-of-a-thread-light.svg" width="100%" alt="While a thread is in use, it is saved every day. After you settle it, it is still on your disk. 30 days later it is deleted, but you can still search it.">
   </picture>
 </p>
 
 1. **You use the thread.** `logtrim` saves its new messages once a day. If you edit a message or go back to an earlier one, the next run updates the saved copy to match T3 Code.
 2. **You settle or archive it in T3 Code.** This doesn't free up any space, because the thread and its logs stay on your disk.
-3. **7 days pass.** You can [change how long yapstash waits](configuration.md#change-how-long-yapstash-waits-before-deleting). If you reopen the thread, the wait starts over when you settle it again.
+3. **30 days pass.** You can [change how long yapstash waits](configuration.md#change-how-long-yapstash-waits-before-deleting). If you reopen the thread, the wait starts over when you settle it again.
 4. **`logtrim` checks the saved copy against T3 Code and removes eligible logs.** With `--delete providers`, you can still open and search the thread in T3 Code. To continue the conversation, you may need a new provider session. With `--delete providers-and-t3`, you can search the saved copy in `yapstash`, but you can't reopen the thread.
 
 The last step happens only if you [turn on deletion](setup.md#turn-on-deletion).

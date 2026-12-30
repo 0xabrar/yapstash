@@ -62,7 +62,7 @@ For anything else, such as dates, worker chats or counts, `yapstash search --hel
 
 ### When T3 Code threads enter search
 
-`logtrim` saves T3 Code conversations nightly. It identifies ordinary Claude Code and Codex logs by session. If a Claude folder name is ambiguous, it can read a short prefix to check project exclusions. After the configured retention period (seven days by default), a finished thread may qualify for cleanup. If cleanup waits, keep using native T3 Code. Gemini and Antigravity conversations are covered only through T3 Code.
+`logtrim` saves T3 Code conversations nightly. It identifies ordinary Claude Code and Codex logs by session. If a Claude folder name is ambiguous, it can read a short prefix to check project exclusions. After the configured retention period (30 days by default), a finished thread may qualify for cleanup. If cleanup waits, keep using native T3 Code. Gemini and Antigravity conversations are covered only through T3 Code.
 
 ### What `yapstash` doesn't have
 

@@ -58,7 +58,7 @@ pub struct Cleanup {
 impl Default for Cleanup {
     fn default() -> Self {
         Self {
-            retention_days: NonZeroU32::new(7).unwrap(),
+            retention_days: NonZeroU32::new(30).unwrap(),
             guardian_review_days: NonZeroU32::MIN,
         }
     }

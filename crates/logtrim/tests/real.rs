@@ -17,8 +17,9 @@ use store::{Reader, SourceId};
 const CLAUDE: &str = "c1000000-0000-4000-8000-000000000001";
 const CODEX: &str = "01a00000-0000-7000-8000-000000000001";
 const FINISHED: &str = "2026-12-01T11:00:00Z";
-const DUE: &str = "2026-12-08T11:00:00Z";
-const DAY_AFTER: &str = "2026-12-09T11:00:00Z";
+const JUST_BEFORE: &str = "2026-12-31T10:59:59.999Z";
+const DUE: &str = "2026-12-31T11:00:00Z";
+const DAY_AFTER: &str = "2027-01-01T11:00:00Z";
 const TOKEN: &str = "a-secret-token";
 const ISSUE: &str = "t3 auth session issue --scope orchestration:operate --ttl 5m --token-only";
 
@@ -355,7 +356,7 @@ fn serve(client: TcpStream, does: T3, database: &Path, seen: &Mutex<Vec<Value>>)
     send(0x80, r#""Success","value":{"sequence":41}}}"#)?;
     thread::sleep(Duration::from_millis(300));
     Connection::open(database)?.execute(
-        "UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-08T11:00:00.000Z'
+        "UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-31T11:00:00.000Z'
          WHERE ?1 IN (thread_id, json_extract(payload_json, '$.lineage.parentThreadId'))",
         [thread],
     )?;
@@ -367,7 +368,7 @@ fn provider_cleanup_preserves_the_entire_t3_family_without_a_server() -> Result<
     let world = World::new()?;
     let before = world.originals()?;
     let providers = ["--delete", "providers"];
-    let (ok, text) = said(world.command(FINISHED, &providers))?;
+    let (ok, text) = said(world.command(JUST_BEFORE, &providers))?;
     assert!(ok, "{text}");
     assert_eq!(world.originals()?, before);
     let (ok, preview) = said(world.command(DUE, &["--report"]))?;
@@ -449,7 +450,7 @@ fn the_apps_delete_their_own_chats() -> Result<()> {
     let empty = world.home().join(".codex/visualizations").join(CODEX);
     fs::create_dir_all(&empty)?;
 
-    let (ok, text) = world.clean(FINISHED, &[])?;
+    let (ok, text) = world.clean(JUST_BEFORE, &[])?;
     assert!(ok && text.contains("0 chats were deleted"), "{text}");
     assert!(world.calls()?.is_empty());
 
@@ -608,7 +609,7 @@ fn what_at_most_leaves_is_told() -> Result<()> {
         world.thread(&id, None, "claudeAgent", &id, true)?;
         world.claude_log(&id, n * 1000)?;
     }
-    world.clean(FINISHED, &[])?;
+    world.clean(JUST_BEFORE, &[])?;
     let (ok, text) = world.clean(DUE, &["--at-most", "2", "--report"])?;
     assert!(ok && text.contains("2 chats would be deleted"), "{text}");
     assert!(text.contains("3 more are due and would be left"), "{text}");

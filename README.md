@@ -67,7 +67,7 @@ Add `--help` to any command to see all its options.
 
 ## Deleting old logs
 
-Deletion is off until you turn it on. To turn it on, ask your agent to add `--delete providers` to the daily automation. Once deletion is on, yapstash waits 7 days after a thread is settled or archived in T3 Code before deleting its logs. The thread itself stays in T3 Code. Chats [outside T3 Code](docs/how-it-works.md#chats-outside-t3-code) stay on disk and out of the archive. You can [change the wait, the schedule, and which projects it skips](docs/configuration.md).
+Deletion is off until you turn it on. To turn it on, ask your agent to add `--delete providers` to the daily automation. Once deletion is on, yapstash waits 30 days after a thread is settled or archived in T3 Code before deleting its logs. The thread itself stays in T3 Code. Chats [outside T3 Code](docs/how-it-works.md#chats-outside-t3-code) stay on disk and out of the archive. You can [change the wait, the schedule, and which projects it skips](docs/configuration.md).
 
 To keep T3 Code small too, turn on **Settings → Labs → Delete old tool calls** in T3 Code v0.1.18 or later. That removes most of the bulk, so we recommend keeping your threads there. If you still want to delete them, use `--delete providers-and-t3`.
 

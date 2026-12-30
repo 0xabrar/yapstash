@@ -10,18 +10,18 @@ This folder is the maintained source for verifying what a user can do with yapst
 
 ## The seeded chats
 
-All of them are invented. Dates are relative to the launch, so the default wait of 7 days works without `--now`.
+All of them are invented. Dates are relative to the launch, so the default wait of 30 days works without `--now`.
 
 | Original | What it is | With `--delete providers-and-t3` |
 |---|---|---|
-| `t3:docker`, `claude:d0c4e000-0000-4000-8000-000000000001` | T3 Code thread "Fix Docker on the laptop" in project "Homelab", settled 10 days ago | Goes, with its delegates |
+| `t3:docker`, `claude:d0c4e000-0000-4000-8000-000000000001` | T3 Code thread "Fix Docker on the laptop" in project "Homelab", settled 40 days ago | Goes, with its delegates |
 | `t3:docker-delegate`, `codex:01a00000-0000-7000-8000-000000000001` | Its delegate in Codex | Goes with it |
 | `t3:docker-notes`, `opencode:ses_docker` | Its delegate in OpenCode | Goes with it |
 | `t3:wallpaper`, `claude:a11ba9e0-0000-4000-8000-000000000005` | Open T3 Code thread. Has the words "wallpaper" and "lock screen". | Stays |
-| `claude:10c45c00-0000-4000-8000-000000000002` | Claude app chat "Lock screen clock", archived 10 days ago. Has a password, a tool call, tool output and thinking. | Stays |
+| `claude:10c45c00-0000-4000-8000-000000000002` | Claude app chat "Lock screen clock", archived 40 days ago. Has a password, a tool call, tool output and thinking. | Stays |
 | `claude:4ece4700-0000-4000-8000-000000000003` | Claude app chat "Night dimming", archived 2 days ago | Stays even with a 1-day wait |
 | `claude:7e4a1000-0000-4000-8000-000000000004` | Claude Code in a terminal, 30 days ago | Stays |
-| `codex:01a00000-0000-7000-8000-000000000002` | `codex exec`, 10 days ago. Has the word "ports". | Stays |
+| `codex:01a00000-0000-7000-8000-000000000002` | `codex exec`, 40 days ago. Has the word "ports". | Stays |
 | `opencode:ses_notes` | OpenCode outside T3 Code, 20 days ago | Stays |
 
 That is 13 originals of 9 chats. OpenCode also has undo files for a project without a session.

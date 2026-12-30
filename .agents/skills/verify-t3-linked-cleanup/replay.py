@@ -61,7 +61,7 @@ def replay(case):
         if conflict:
             print("Conflicting side-chat transfer blocked before sending any T3 request")
             return
-        old = datetime.now(timezone.utc) - timedelta(days=10)
+        old = datetime.now(timezone.utc) - timedelta(days=40)
         call("t3-set", "docker-notes", json.dumps({"settledAt": old.isoformat(), "settledOverride": "settled"}))
         if case == "pin":
             with sqlite3.connect(db) as conn:
@@ -96,7 +96,7 @@ def replay(case):
 def history(world, call):
     def original(driver, name):
         uid = uuid.uuid5(uuid.NAMESPACE_DNS, name)
-        turns = [("user", "Transcript " + name, ago(16))]
+        turns = [("user", "Transcript " + name, ago(46))]
         if driver == "codex":
             world.codex_log(str(uid), "/work/homelab", turns, "vscode")
         elif driver == "claudeAgent":
@@ -107,8 +107,8 @@ def history(world, call):
         return str(uid)
 
     def thread(tid, driver, session, due):
-        world.thread(tid, "homelab", tid, driver, session, ago(10) if due else None)
-        world.t3_says(tid, 1, "user", "History " + tid, ago(15))
+        world.thread(tid, "homelab", tid, driver, session, ago(40) if due else None)
+        world.t3_says(tid, 1, "user", "History " + tid, ago(45))
 
     removed, kept, saved = [], [], []
     for driver in ("codex", "claudeAgent", "opencode"):
@@ -118,7 +118,7 @@ def history(world, call):
             thread(tid, driver, new, not shared)
             for n, sid in enumerate((old, new)):
                 suffix = "-new" if n else "-old"
-                world.t3_says(tid, n + 2, "user", "Transcript " + tid + suffix, ago(14 - n))
+                world.t3_says(tid, n + 2, "user", "Transcript " + tid + suffix, ago(44 - n))
                 payload = {"providerThreadId": "pt-" + tid, "nativeThreadId": sid, "status": "completed"}
                 world.t3.execute(
                     "INSERT INTO orchestration_v2_projection_run_attempts VALUES (?, ?, ?, ?)",

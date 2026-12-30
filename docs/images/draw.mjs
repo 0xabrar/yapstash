@@ -155,7 +155,7 @@ const pictures = {
     p.arrow([[145, 162], [166, 206], [270, 232], [412, 278]], "red");
     p.arrow([[276, 304], [412, 304]], "red");
     p.box(428, 258, 196, 80, "deleted", "red", { dash: true });
-    p.text(526, 366, "7 days after you're done", { size: 21, color: "soft" });
+    p.text(526, 366, "30 days after you're done", { size: 21, color: "soft" });
     p.text(645, 298, "gigabytes back", { size: 23, color: "red", align: "start" });
   }],
   "parts": [1000, 268, (p) => {
@@ -173,7 +173,7 @@ const pictures = {
   }],
   "before-deleting": [1000, 250, (p) => {
     const steps = [
-      ["finished?", "at least 7 days ago"],
+      ["finished?", "at least 30 days ago"],
       ["idle?", "nothing running"],
       ["copy matches?", "rereads T3 Code"],
     ];
@@ -194,7 +194,7 @@ const pictures = {
     p.text(320, 64, "you settle it", { size: 20, color: "soft" });
     p.box(400, 42, 220, 96, "settled", "yellow", { size: 27, small: "still on your disk" });
     p.arrow([[634, 90], [766, 90]]);
-    p.text(700, 64, "7 days later", { size: 20, color: "soft" });
+    p.text(700, 64, "30 days later", { size: 20, color: "soft" });
     p.box(780, 42, 200, 96, "deleted", "red", { size: 27, dash: true, small: "still searchable" });
   }],
 };
