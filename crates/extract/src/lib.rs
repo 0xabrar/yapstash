@@ -15,6 +15,7 @@ mod link;
 mod logs;
 mod opencode;
 pub mod record;
+mod t3;
 mod tools;
 mod unique;
 mod unknown;
@@ -23,6 +24,7 @@ pub use claude::claude_project_matches;
 pub use claude_repeat::verified_claude_repeat;
 pub use codex::{codex_header, codex_revision, current_rollouts, guardian_reviews};
 pub use logs::{CUT_OFF, DAMAGED};
+pub use t3::{t3_finished, T3_ATTEMPTS};
 
 use anyhow::Result;
 use std::{collections::BTreeSet, path::Path};
@@ -233,6 +235,7 @@ pub fn open(home: &Path) -> Result<Vec<Box<dyn Originals>>> {
     let all = [
         claude::open(home)?,
         codex::open(home)?,
+        t3::open(home)?,
         opencode::open(home)?,
     ];
     Ok(all.into_iter().flatten().collect())
