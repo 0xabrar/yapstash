@@ -13,6 +13,7 @@ pub mod database;
 pub mod example;
 mod link;
 mod logs;
+mod opencode;
 pub mod record;
 mod tools;
 mod unique;
@@ -229,7 +230,11 @@ pub fn invalidate_cursor(cursor: &str) -> String {
 }
 
 pub fn open(home: &Path) -> Result<Vec<Box<dyn Originals>>> {
-    let all = [claude::open(home)?, codex::open(home)?];
+    let all = [
+        claude::open(home)?,
+        codex::open(home)?,
+        opencode::open(home)?,
+    ];
     Ok(all.into_iter().flatten().collect())
 }
 
