@@ -5,7 +5,7 @@ use crate::{
     cursor::{self, Plan},
     history::{scan_without_copies, Chat, History},
     parallel::parallel,
-    Filter, Row, Scope,
+    words, Filter, Row, Scope,
 };
 use anyhow::{bail, ensure, Result};
 use serde_json::Value;
@@ -159,6 +159,9 @@ pub fn search(db: &Path, a: Args) -> Result<Value> {
         !aggregate || a.cursor.is_none(),
         "aggregates are exhaustive and do not use a cursor"
     );
+    if a.words {
+        return words::search(db, &a, f);
+    }
     let now = crate::now()?;
     let history = History::open(db)?;
     let looks_in_many_chats =

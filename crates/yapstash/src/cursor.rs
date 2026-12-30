@@ -156,6 +156,28 @@ impl Plan {
     }
 }
 
+pub struct ChatsPassed(pub usize);
+impl ChatsPassed {
+    fn sign(tag: &str, place: &str) -> String {
+        digest(&format!("{tag}{place}"))
+    }
+    pub fn encode(&self, tag: &str, state: &str) -> String {
+        let place = format!("{state}-{}", self.0);
+        format!("w1-{}-{place}", Self::sign(tag, &place))
+    }
+    pub fn decode(tag: &str, token: &str, state: &str) -> Result<Self> {
+        let rest = token.strip_prefix("w1-").context(INVALID)?;
+        let (sign, place) = rest.split_once('-').context(INVALID)?;
+        ensure!(Self::sign(tag, place) == sign, INVALID);
+        let (before, count) = place.rsplit_once('-').context(INVALID)?;
+        ensure!(
+            before == state,
+            "the saved chats changed since the last page. Restart search"
+        );
+        Ok(Self(count.parse()?))
+    }
+}
+
 pub fn page_tag(a: &Search) -> String {
     let query = Search {
         cursor: None,

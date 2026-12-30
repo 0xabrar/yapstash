@@ -8,6 +8,7 @@ mod read;
 mod search;
 #[cfg(target_os = "linux")]
 mod service;
+mod words;
 
 use anyhow::{ensure, Context, Result};
 use args::{Action, Args, Read, Search};
@@ -148,12 +149,12 @@ impl Filter {
             "--regex needs a search pattern"
         );
         let mut f = Self::new(scope, &a.who, &a.types, &a.since, &a.until, a.chars)?;
-        f.pattern = match (a.terms.is_empty(), a.regex) {
+        f.pattern = match (a.terms.is_empty() || a.words, a.regex) {
             (true, _) => None,
             (_, true) => Some(Pattern::regex(&a.terms, !a.any)?),
             (_, false) => Some(Pattern::literal(&a.terms, !a.any)?),
         };
-        if !(a.terms.is_empty() || a.count || a.by_chat || a.full) {
+        if !(a.terms.is_empty() || a.words || a.count || a.by_chat || a.full) {
             let parts = a.terms.iter().map(|t| match a.regex {
                 true => format!("(?:{t})"),
                 false => regex::escape(t),

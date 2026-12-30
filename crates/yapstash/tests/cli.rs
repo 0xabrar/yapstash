@@ -257,7 +257,7 @@ impl Lab {
 
     fn run(&self, args: &[&str]) -> Result<Output> {
         let indexed = self.run_on(&self.db(), args)?;
-        if args.first() != Some(&"search") {
+        if args.first() != Some(&"search") || args.contains(&"--words") {
             return Ok(indexed);
         }
         self.compare_without_index(args, &indexed)?;
@@ -414,6 +414,7 @@ fn only_removed_threads_resolve_even_when_provider_ids_overlap() -> Result<()> {
         &["read", "atlas"][..],
         &["read", "t3:atlas.N1"],
         &["search", "harbour"],
+        &["search", "--words", "harbour"],
         &["search", "--chat", "atlas"],
     ] {
         let out = lab.ask(args)?;
@@ -473,12 +474,13 @@ fn shared_provider_session_keeps_t3_references_separate() -> Result<()> {
         lab.refs(&["search", "Draw"])?,
         ["t3:first.N1", "t3:second.N1"]
     );
-    for name in ["first", "second"] {
+    for (name, word) in [("first", "river"), ("second", "bridge")] {
         let reference = format!("t3:{name}.N1");
         for args in [
             &["read", name][..],
             &["read", &reference, "--before", "1", "--after", "1"],
             &["search", "--chat", name],
+            &["search", "--words", word, "--chat", name],
         ] {
             assert_eq!(lab.refs(args)?, [reference.as_str()], "{args:?}");
         }
@@ -722,6 +724,7 @@ fn t3_handoff_requires_recorded_removal_even_after_seven_days() -> Result<()> {
         }
         lab.save_live(&["a"])?;
         assert!(lab.refs(&["search", "map", "--kind", "all"])?.is_empty());
+        assert!(lab.refs(&["search", "--words", "map"])?.is_empty());
         assert!(lab.refs(&["search", "maps", "--titles"])?.is_empty());
         for name in [
             "t3:a",
@@ -1228,6 +1231,12 @@ fn options_that_make_no_sense_together_are_refused() -> Result<()> {
         &["search", "map", "--count", "--limit", "3"],
         &["search", "map", "--last", "3"],
         &["search", "map", "--no-index"],
+        &["search", "--words"],
+        &["search", "--words", "?!"],
+        &["search", "--words", "map", "--any"],
+        &["search", "--words", "map", "--count"],
+        &["search", "--words", "map", "--titles"],
+        &["search", "--words", "map", "--who", "injected"],
         &["read", "one", "--no-index"],
         &[
             "search",
@@ -1246,6 +1255,217 @@ fn options_that_make_no_sense_together_are_refused() -> Result<()> {
     ] {
         assert!(!lab.error(args)?.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn words_find_the_chat_that_has_the_most_of_them() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("most", 10, "Draw a map")?;
+    lab.agent("most", 11, "Which rivers and bridges should be on the map?")?;
+    lab.agent("most", 12, "The map has all rivers and bridges now")?;
+    lab.human("older", 20, "A river on a map")?;
+    lab.human("newer", 30, "Mapping one river")?;
+    lab.human("one", 40, "map map map")?;
+    lab.human("none", 50, "Tune the piano")?;
+    lab.human(
+        "thread:subagent:worker",
+        60,
+        "Draw a bridge over the river on the map",
+    )?;
+    lab.save()?;
+    let search = ["search", "--words", "river", "bridge MAP", "zebra"];
+    let found = lab.ask(&search)?;
+    assert_eq!(
+        refs(&found),
+        ["t3:most.N3", "t3:newer.N1", "t3:older.N1", "t3:one.N1"]
+    );
+    assert_eq!(found["words"], json!(["river", "bridge", "map", "zebra"]));
+    assert_eq!(found["complete"], true);
+    let first = &found["results"][0];
+    assert_eq!(
+        (&first["words"], &first["chat"]),
+        (&json!(3), &json!("t3:most"))
+    );
+    assert_eq!(first["app"], "t3");
+
+    let plain = lab.plain(&search)?;
+    assert!(
+        plain.starts_with("4 chats on this page  ·  complete  ·"),
+        "{plain}"
+    );
+    assert!(plain.contains("3 of 4 words  t3:most"), "{plain}");
+
+    let all = lab.refs(&[&search[..], &["--kind", "all"]].concat())?;
+    assert_eq!(all[0], "t3:thread:subagent:worker.N1");
+    assert_eq!(all.len(), 5);
+    let agents = lab.refs(&[&search[..], &["--kind", "subagent"]].concat())?;
+    assert_eq!(agents, ["t3:thread:subagent:worker.N1"]);
+
+    let human = lab.refs(&[&search[..], &["--who", "human"]].concat())?;
+    assert_eq!(
+        human,
+        ["t3:newer.N1", "t3:older.N1", "t3:one.N1", "t3:most.N1"]
+    );
+    let before = lab.refs(&[&search[..], &["--until", &at(11)]].concat())?;
+    assert_eq!(before, ["t3:most.N2"]);
+    assert_eq!(lab.refs(&["search", "--words", "zebra"])?.len(), 0);
+
+    let long = format!(
+        "{}a zebra searched_for the café{}",
+        "the map ".repeat(200),
+        " ok".repeat(200)
+    );
+    lab.human("long", 70, &long)?;
+    lab.save()?;
+    for words in [&["the", "zebra", "map"][..], &["searching"], &["cafe"]] {
+        let found = lab.ask(&[&["search", "--words"], words].concat())?;
+        let text = found["results"][0]["text"].as_str().unwrap();
+        assert!(text.contains("a zebra searched_for the café"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_page_of_words_does_not_depend_on_the_next_one() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("new", 20, "Draw a map")?;
+    lab.human("old", 10, &format!("map {}", "x".repeat(3 << 20)))?;
+    lab.save()?;
+    let found = lab.ask(&["search", "--words", "map", "--full", "--limit", "1"])?;
+    assert_eq!(refs(&found), ["t3:new.N1"]);
+    assert!(found["next_cursor"].is_string());
+    Ok(())
+}
+
+#[test]
+fn words_name_damaged_lines_in_the_chats_they_show() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("one", 10, "Draw a map")?;
+    lab.message("one", 15, "system", store::DAMAGED)?;
+    lab.human("one", 20, "Add a river")?;
+    lab.human("two", 30, "Paint a bridge")?;
+    lab.save()?;
+    let exact = lab.ask(&["search", "map"])?;
+    assert_eq!(exact["unreadable_records"].as_array().unwrap().len(), 1);
+    let found = lab.ask(&["search", "--words", "map"])?;
+    assert_eq!(found["unreadable_records"], exact["unreadable_records"]);
+    let other = lab.ask(&["search", "--words", "bridge"])?;
+    assert!(other["unreadable_records"].is_null());
+    Ok(())
+}
+
+#[test]
+fn words_are_found_in_titles_and_once_in_a_linked_chat() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.thread("a", "log")?;
+    lab.in_thread("a", 11, "user", "Draw a harbour")?;
+    lab.human("other", 20, "Paint a harbour")?;
+    lab.save_live(&["a"])?;
+    assert_eq!(lab.refs(&["search", "--words", "harbour", "map"])?.len(), 1);
+    lab.gone(App::T3, "a")?;
+    let found = lab.ask(&["search", "--words", "map", "a"])?;
+    assert_eq!(found["results"][0]["who"], "title");
+    assert_eq!(found["results"][0]["chat"], "t3:a");
+    assert_eq!(found["results"][0]["words"], 2);
+    assert_eq!(lab.refs(&["search", "--words", "harbour"])?.len(), 2);
+    let human = ["search", "--words", "map", "--who", "human"];
+    assert!(lab.refs(&human)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pages_of_words_go_through_all_chats_until_a_save() -> Result<()> {
+    let lab = Lab::new()?;
+    for n in 0..23 {
+        let more = ["", " of a river", " of a river and a bridge"][n % 3];
+        lab.human(&format!("c{n:02}"), n as i64, &format!("map{more}"))?;
+    }
+    lab.save_with(&[], &["c05"])?;
+    let search = ["search", "--words", "river", "map", "bridge"];
+    let whole = lab.refs(&[&search[..], &["--limit", "50"]].concat())?;
+    assert_eq!(whole.len(), 23);
+    assert_eq!(lab.refs(&search)?, whole[..10]);
+    for limit in ["1", "7", "23"] {
+        let (mut paged, mut next) = (vec![], None::<String>);
+        loop {
+            let mut args = [&search[..], &["--limit", limit]].concat();
+            args.extend(next.iter().flat_map(|token| ["--cursor", token]));
+            let out = lab.ask(&args)?;
+            paged.extend(refs(&out));
+            next = out["next_cursor"].as_str().map(str::to_owned);
+            if next.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paged, whole, "{limit}");
+    }
+    let page = lab.ask(&search)?;
+    let token = page["next_cursor"].as_str().unwrap();
+    let other = lab.error(&["search", "--words", "map", "--cursor", token])?;
+    assert!(other.contains("different query"), "{other}");
+    let more = [&search[..], &["--cursor", token]].concat();
+    let (writing, mut db) = lab.writer()?;
+    let c05 = SourceId::new(App::T3, "c05");
+    let chat = db.chat_of(&c05)?.unwrap();
+    let details = db.chat(chat)?.unwrap().details;
+    let source = db.source(&c05)?.unwrap();
+    let original = Original {
+        id: c05,
+        location: source.location,
+        read_up_to: source.read_up_to,
+        tokens: source.tokens,
+    };
+    let mut entries = vec![];
+    db.scan(chat, &Default::default(), |e| {
+        entries.push(e);
+        Ok(true)
+    })?;
+    entries[0].reference = "t3:c05.N2".into();
+    entries[0].time += 900_000;
+    entries[0].text = "map of a harbour".into();
+    db.save(&Save {
+        chat: Some(chat),
+        details: &details,
+        originals: &[original],
+        text: Text::Append(&entries),
+        active: Default::default(),
+    })?;
+    db.mark_gone(&SourceId::new(App::T3, "c05"), 1_797_900_000_000)?;
+    drop((writing, db));
+    let late = lab.error(&more)?;
+    assert!(late.contains("changed since the last page"), "{late}");
+    let new = lab.refs(&["search", "--words", "harbour"])?;
+    assert_eq!(new, ["t3:c05.N2"]);
+    Ok(())
+}
+
+#[test]
+fn a_chat_that_cannot_be_read_does_not_stop_a_search_for_words() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.thread("a", "log")?;
+    lab.in_thread("a", 10, "user", &"a long story harbour ".repeat(60_000))?;
+    lab.in_thread("a", 21, "user", "Draw a boat")?;
+    lab.human("other", 30, "Paint a harbour")?;
+    lab.save_with(&[], &["a"])?;
+    let search = ["search", "--words", "harbour"];
+    assert_eq!(lab.refs(&search)?.len(), 2);
+    let db = Connection::open(lab.db())?;
+    let damaged = "UPDATE blocks SET body=x'00' WHERE length(body)=(SELECT max(length(body)) FROM blocks WHERE chat_id=(SELECT chat_id FROM blocks GROUP BY 1 HAVING count(*)>1))";
+    assert_eq!(db.execute(damaged, [])?, 1);
+    drop(db);
+    {
+        let (_writing, mut db) = lab.writer()?;
+        assert_eq!(db.rebuild_index()?, 1);
+    }
+    let found = lab.ask(&search)?;
+    assert_eq!(refs(&found), ["t3:other.N1"]);
+    assert_eq!(found["missing_parts"], 1);
+    assert!(lab
+        .plain(&search)?
+        .contains("1 part of the saved chats could not be read"));
+    let exact = lab.ask(&["search", "story"])?;
+    assert_eq!(exact["unreadable_chats"][0]["chat"], "t3:a");
     Ok(())
 }
 
@@ -1273,7 +1493,11 @@ fn a_search_skips_and_names_a_chat_that_cannot_be_read() -> Result<()> {
     assert_eq!(db.execute(damaged, [])?, 1);
     drop(db);
 
-    for search in [&everywhere[..], &["search", "--regex", "harb.ur"]] {
+    for search in [
+        &everywhere[..],
+        &["search", "--words", "harbour"],
+        &["search", "--regex", "harb.ur"],
+    ] {
         let found = lab.ask(search)?;
         assert_eq!(refs(&found), ["t3:new.N1", "t3:old.N1"], "{search:?}");
         assert_eq!(found["complete"], false, "{search:?}");
@@ -1294,6 +1518,14 @@ fn a_search_skips_and_names_a_chat_that_cannot_be_read() -> Result<()> {
     assert_eq!(first["unreadable_chats"][0]["chat"], "t3:bad");
     let next = first["next_cursor"].as_str().unwrap();
     let second = lab.ask(&["search", "harbour", "--limit", "1", "--cursor", next])?;
+    assert_eq!(refs(&second), ["t3:old.N1"]);
+    assert!(second["unreadable_chats"].is_null());
+
+    let words = ["search", "--words", "harbour", "--limit", "1"];
+    let first = lab.ask(&words)?;
+    assert_eq!(first["unreadable_chats"][0]["chat"], "t3:bad");
+    let next = first["next_cursor"].as_str().unwrap();
+    let second = lab.ask(&[&words[..], &["--cursor", next]].concat())?;
     assert_eq!(refs(&second), ["t3:old.N1"]);
     assert!(second["unreadable_chats"].is_null());
 
@@ -1324,6 +1556,20 @@ fn matches_before_the_damage_in_a_chat_are_still_shown() -> Result<()> {
     assert_eq!(refs(&found), ["t3:one.N1"]);
     assert_eq!(found["complete"], false);
     assert_eq!(found["unreadable_chats"][0]["chat"], "t3:one");
+    Ok(())
+}
+
+#[test]
+fn a_search_for_words_says_how_to_rebuild_an_index_that_cannot_be_read() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.human("one", 10, "Draw a map")?;
+    lab.save()?;
+    let folder = tempfile::tempdir()?;
+    let broken = lab.without_index(folder.path())?;
+    let out = lab.run_on(&broken, &["search", "--words", "map"])?;
+    assert!(!out.status.success());
+    let text = String::from_utf8(out.stdout)?;
+    assert!(text.contains("logtrim rebuild-index"), "{text}");
     Ok(())
 }
 
@@ -1368,6 +1614,18 @@ fn git_filters_find_saved_threads_without_matching_transcript_words() -> Result<
     assert!(lab.refs(&titles)?.is_empty());
     lab.gone(App::T3, "river")?;
     assert_eq!(lab.refs(&titles)?, ["t3:river"]);
+    assert_eq!(
+        lab.refs(&[
+            "search",
+            "--words",
+            "draw",
+            "--pr",
+            link,
+            "--branch",
+            "fix/Atlas"
+        ])?,
+        ["t3:river.N10"]
+    );
     assert_eq!(
         lab.refs(&["search", "--branch", "fix/Atlas"])?,
         ["t3:river.N10"]

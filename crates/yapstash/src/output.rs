@@ -33,7 +33,12 @@ pub fn plain(result: &Value) -> io::Result<()> {
     let counts = [("message_count", "message"), ("title_count", "title")];
     let counts = counts.map(|(key, what)| Some(many(result[key].as_u64()?, what)));
     let counts: Vec<_> = counts.into_iter().flatten().collect();
+    let is_words = result["scope"] == "words";
     match result["page_messages"].as_u64() {
+        _ if is_words => {
+            let chats = result["returned"].as_u64().unwrap_or(0);
+            write!(out, "{} on this page", many(chats, "chat"))?;
+        }
         Some(n) => write!(out, "{} on this page", many(n, "result"))?,
         None => write!(out, "{}", counts.join(" and "))?,
     }
@@ -73,6 +78,13 @@ pub fn plain(result: &Value) -> io::Result<()> {
             writeln!(out, "  and {} more", chats.len() - NAMED)?;
         }
     }
+    if let Some(n) = result["missing_parts"].as_u64() {
+        writeln!(
+            out,
+            "{} of the saved chats could not be read and may have more. Search for exact text to see which",
+            many(n, "part")
+        )?;
+    }
     if let Some(n) = result["omitted_groups"].as_u64().filter(|n| *n > 0) {
         writeln!(out, "{} left out by --limit", many(n, "chat"))?;
     }
@@ -95,6 +107,10 @@ pub fn plain(result: &Value) -> io::Result<()> {
     }
     for row in result["results"].as_array().unwrap() {
         match row["chat"].as_str() {
+            Some(_) if is_words => {
+                let asked = result["words"].as_array().map_or(0, Vec::len);
+                matched(&mut out, row, asked)?;
+            }
             Some(_) => counted(&mut out, row)?,
             None => shown(&mut out, row)?,
         }
@@ -131,6 +147,23 @@ fn described(out: &mut impl Write, chat: &Value) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn matched(out: &mut impl Write, row: &Value, asked: usize) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} of {}  {}  {:?}  ({})  last {}",
+        row["words"],
+        many(asked as u64, "word"),
+        text(row, "chat"),
+        text(row, "title"),
+        about(row),
+        text(row, "last_time")
+    )?;
+    match text(row, "who") {
+        "title" => Ok(()),
+        _ => shown(out, row),
+    }
 }
 
 fn counted(out: &mut impl Write, row: &Value) -> io::Result<()> {

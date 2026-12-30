@@ -30,6 +30,7 @@ pub enum Action {
 /// Find messages or titles in removed T3 Code threads
 #[derive(Options, Clone, Debug)]
 #[command(after_help = "Examples:
+  search --words lock screen wallpaper clock         A chat you vaguely remember, the best match first
   search \"lock screen\" wallpaper --any --who human   Either of two terms, in the owner's words
   search share --who human --by-chat                 Which chats, with counts and last reference
   search --who human --by-chat                       Rank all chats, with the replies after the last human message
@@ -43,6 +44,9 @@ Chats come newest first, and the matches in each in the order they were said.")]
 pub struct Search {
     /// Literal text, upper or lower case. Several terms must all be in the same message, unless --any
     pub terms: Vec<String>,
+    /// Find chats by whole words instead of exact text, one result for each chat. The chat with the most of the words in one message or its title is first, then the newest. Other endings of a word count too, and not every word has to be there.
+    #[arg(long, conflicts_with_all = ["any", "regex", "titles", "count", "by_chat"])]
+    pub words: bool,
     /// One of the terms is enough
     #[arg(long)]
     pub any: bool,
@@ -85,7 +89,7 @@ pub struct Search {
     /// One line for each chat, most matches first
     #[arg(long)]
     pub by_chat: bool,
-    /// Results on a page, 30 if not given. With --by-chat, the number of chats
+    /// Results on a page, 30 if not given, or 10 with --words. With --by-chat, the number of chats
     #[arg(long)]
     pub limit: Option<usize>,
     /// The next page: repeat the same search with the cursor it gave
