@@ -5,6 +5,7 @@
 //!
 //! [`example`] is the smallest complete module. Start from it.
 
+mod codex;
 pub mod database;
 pub mod example;
 mod link;
@@ -13,11 +14,15 @@ pub mod record;
 mod tools;
 mod unknown;
 
+pub use codex::{codex_header, codex_revision, current_rollouts, guardian_reviews};
 pub use logs::{CUT_OFF, DAMAGED};
 
 use anyhow::Result;
 use std::{collections::BTreeSet, path::Path};
-use store::{Activity, App, ChatKind, Entry, Finished, SourceId, Tokens};
+use store::{Activity, App, ChatKind, Entry, Finished, Reader, SourceId, Tokens};
+
+/// The verified chain of digests up to a missing Codex parent, including its own.
+pub type ParentCheck<'a> = dyn Fn(&SourceId, u64, u64) -> Result<Option<Vec<String>>> + 'a;
 
 /// One place that keeps chats, such as Claude's log folder or T3's database.
 pub trait Originals {
@@ -44,6 +49,17 @@ pub trait Originals {
         anyhow::bail!("{} is not a provider log", original.id)
     }
 
+    /// A direct fork can keep its local records if the check confirms the missing
+    /// parent at the fork boundary. Saving and cleanup use the same archive check.
+    fn read_with_parent_check(
+        &self,
+        original: &Found,
+        read_up_to: Option<&str>,
+        _parent_saved: &ParentCheck<'_>,
+    ) -> Result<Reading> {
+        self.read(original, read_up_to)
+    }
+
     /// Whether an original that `list` doesn't find any more was really taken away. When its
     /// whole folder is missing, or may be hidden, that is not known, and the answer is no.
     fn is_gone(&self, original: &Found) -> Result<bool>;
@@ -57,6 +73,36 @@ pub trait Originals {
 impl dyn Originals + '_ {
     pub fn read_for_check(&self, original: &Found, cursor: Option<&str>) -> Result<Reading> {
         self.read(original, cursor)?.redacted()
+    }
+
+    pub fn read_for_archive(
+        &self,
+        original: &Found,
+        read_up_to: Option<&str>,
+        db: &Reader,
+    ) -> Result<Reading> {
+        let read_up_to =
+            read_up_to.filter(|_| !matches!(original.id.store, App::Claude | App::Codex));
+        let mut reading =
+            self.read_with_parent_check(original, read_up_to, &|parent, ordinal, bytes| {
+                let Some(saved) = db.source(parent)? else {
+                    return Ok(None);
+                };
+                let checkpoint: serde_json::Value = serde_json::from_str(&saved.read_up_to)?;
+                if saved.checked_at.is_none()
+                    || saved.gone_at.is_none()
+                    || !codex::matches_boundary(&checkpoint, ordinal, bytes)
+                {
+                    return Ok(None);
+                }
+                let mut at: logs::Checkpoint = serde_json::from_value(checkpoint)?;
+                at.bases.push(at.check);
+                Ok(Some(at.bases))
+            })?;
+        if reading.lines.is_some() {
+            reading.read_up_to = logs::archive_checkpoint(&reading.read_up_to)?;
+        }
+        reading.redacted()
     }
 }
 
@@ -174,6 +220,11 @@ pub fn invalidate_cursor(cursor: &str) -> String {
     };
     fields.insert("version".into(), 0.into());
     format!("{prefix}{}", serde_json::Value::Object(fields))
+}
+
+pub fn open(home: &Path) -> Result<Vec<Box<dyn Originals>>> {
+    let all = [codex::open(home)?];
+    Ok(all.into_iter().flatten().collect())
 }
 
 impl Reading {
