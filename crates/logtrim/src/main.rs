@@ -1,4 +1,5 @@
 mod clean;
+mod compact;
 mod config;
 mod delete;
 mod finished;
@@ -10,9 +11,10 @@ use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use clap::{ArgGroup, Parser, Subcommand};
 use clean::Cleaned;
+use compact::{Compacted, Machine};
 use config::DeleteMode;
 use save::Saved;
-use std::{path::Path, path::PathBuf, process::ExitCode, time::SystemTime};
+use std::{env, path::Path, path::PathBuf, process::ExitCode, time::SystemTime};
 use store::{App, Reader, Writer};
 
 #[derive(Parser)]
@@ -45,19 +47,20 @@ enum Command {
 struct Sync {
     /// After saving, clean up chats settled or archived in T3 Code after the wait
     /// (default 7 days). Standalone logs stay on disk. By default, archive eligible
-    /// Claude and Codex chats before deletion
+    /// Claude and Codex chats before deletion and compact idle OpenCode storage
     #[arg(long, value_enum, value_name = "MODE")]
     delete: Option<DeleteMode>,
     /// Preview cleanup using saved chats without making changes. Defaults to --delete providers
     #[arg(long)]
     report: bool,
     /// Delete at most this many chats, each with all it started, largest first.
-    /// Deferred chats also wait for archiving in Claude and Codex. Does not limit Codex guardian review cleanup
+    /// Deferred chats also wait for archiving in Claude and Codex. Skips OpenCode
+    /// maintenance. Does not limit Codex guardian review cleanup
     #[arg(long, value_name = "N", requires = "freeing")]
     at_most: Option<usize>,
     /// Limit cleanup to the eligible chat with this original, such as t3:THREAD,
-    /// claude:SESSION or codex:ID, with all it started. Repeatable. Skips
-    /// Codex guardian review cleanup
+    /// claude:SESSION or codex:ID, with all it started. Repeatable. Skips OpenCode
+    /// maintenance and Codex guardian review cleanup
     #[arg(long, value_name = "ORIGINAL", requires = "freeing")]
     only: Vec<store::SourceId>,
     /// With --report, list kept provider sessions or chats for the selected mode,
@@ -148,7 +151,7 @@ impl Sync {
             );
         }
         if cleanup && !config.sources.exclude_projects.is_empty() {
-            println!("Project exclusions skip guardian review cleanup.");
+            println!("Project exclusions skip guardian review cleanup and OpenCode maintenance.");
         }
         let now = now.map_or_else(self::now, |now| Ok(now.timestamp_millis()))?;
         let mut all_well = true;
@@ -186,11 +189,34 @@ impl Sync {
                 all_well &= done.failed.is_empty();
             }
         }
+        if cleanup
+            && only.is_empty()
+            && at_most.is_none()
+            && config.maintenance.compact_opencode
+            && config.sources.opencode
+            && config.sources.exclude_projects.is_empty()
+        {
+            let done = compact(&home, report)?;
+            print_compacted(&done, report);
+            all_well &= done.failed.is_empty();
+        }
         Ok(match all_well {
             true => ExitCode::SUCCESS,
             false => ExitCode::FAILURE,
         })
     }
+}
+
+fn compact(home: &Path, report: bool) -> Result<Compacted> {
+    let machine = Machine::this();
+    if report {
+        return compact::report(home, &machine);
+    }
+    // This needs a temporary file as large as the database. `/tmp` can be in memory, and the
+    // free space is measured where the database is.
+    let folder = home.join(delete::OPENCODE_DATABASE);
+    env::set_var("SQLITE_TMPDIR", compact::folder(&folder));
+    compact::run(home, &machine)
 }
 
 fn print_saved(saved: &Saved, db: &Path) -> Result<()> {
@@ -380,6 +406,46 @@ fn print_cleaned(done: &Cleaned, report: bool, mode: DeleteMode) {
         } else {
             eprintln!("Not deleted: {failure}");
         }
+    }
+}
+
+fn print_compacted(done: &Compacted, report: bool) {
+    let mb = |bytes: u64| bytes as f64 / 1e6;
+    if let Some(why) = &done.busy {
+        println!(
+            "OpenCode's files {} left alone, because {why}. The next run tries again.",
+            if report { "would now be" } else { "were" }
+        );
+    }
+    if let Some((before, after)) = done.database {
+        println!(
+            "OpenCode's database {} {:.1} MB{} {:.1} MB.",
+            if report { "would be" } else { "is" },
+            mb(after),
+            if report {
+                " or less, and is"
+            } else {
+                ", and was"
+            },
+            mb(before)
+        );
+    }
+    for (project, bytes) in &done.snapshots {
+        println!("{:8.1} MB  {project}", mb(*bytes));
+    }
+    if done.database.is_some() {
+        println!(
+            "The undo snapshots of {} projects without a session {} removed, with {:.1} MB.",
+            done.snapshots.len(),
+            if report { "would be" } else { "were" },
+            mb(done.snapshots.iter().map(|(_, bytes)| bytes).sum())
+        );
+    }
+    for note in &done.notes {
+        println!("Note: {note}.");
+    }
+    for failure in &done.failed {
+        eprintln!("Not removed: {failure}");
     }
 }
 

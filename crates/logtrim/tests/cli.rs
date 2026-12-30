@@ -153,6 +153,52 @@ fn standalone_archived_claude_is_checked_and_kept() {
 }
 
 #[test]
+fn opencode_only_gets_smaller_with_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, saved) = (dir.path(), dir.path().join("chats.db"));
+    let folder = home.join(".local/share/opencode");
+    let snapshot = folder.join("snapshot/gone");
+    std::fs::create_dir_all(&snapshot).unwrap();
+    let db = rusqlite::Connection::open(folder.join("opencode.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_v2 (id TEXT, project_id TEXT);
+         CREATE TABLE session (id TEXT, project_id TEXT);",
+    )
+    .unwrap();
+    drop(db);
+
+    assert!(save(home, &saved).0 && snapshot.exists());
+    let (ok, text) = sync(home, &saved, &["--report"]);
+    assert!(
+        ok && text.contains("1 projects") && text.contains("would be removed"),
+        "{text}"
+    );
+    assert!(snapshot.exists());
+    let only = ["--delete", "providers", "--only", "opencode:ses_1"];
+    assert!(sync(home, &saved, &only).0 && snapshot.exists());
+    let few = ["--delete", "providers", "--at-most", "1"];
+    assert!(sync(home, &saved, &few).0 && snapshot.exists());
+
+    let config = home.join(".config/yapstash/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    for settings in [
+        "[maintenance]\ncompact_opencode = false",
+        "[sources]\nopencode = false",
+        "[sources]\nexclude_projects = ['Private']",
+    ] {
+        std::fs::write(&config, settings).unwrap();
+        let (ok, text) = sync(home, &saved, &["--report"]);
+        assert!(ok && !text.contains("would be removed"), "{text}");
+        assert!(sync(home, &saved, &["--delete", "providers"]).0 && snapshot.exists());
+    }
+    std::fs::write(&config, "").unwrap();
+    let (ok, text) = sync(home, &saved, &["--delete", "providers"]);
+    let busy = text.contains("were left alone, because it is running");
+    assert!(ok && (busy || text.contains("were removed")), "{text}");
+    assert_eq!(snapshot.exists(), busy);
+}
+
+#[test]
 fn config_uses_xdg_without_touching_the_archive_and_validates_edits() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
