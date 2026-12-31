@@ -484,6 +484,32 @@ fn agents_and_people_are_told_apart() -> Result<()> {
 }
 
 #[test]
+fn remote_delegate_brief_is_saved_with_its_parent() -> Result<()> {
+    let home = Home::new()?;
+    home.thread(MAIN, None, json!({}))?;
+    let mut launch = json!({"origin":"app_owned","childThreadId":null,
+        "remoteChild":{"environmentId":"elsewhere","threadId":"away"},
+        "prompt":"Count", "result":"Three", "completedAt":date(3), "runId":"launch"});
+    home.item(MAIN, 1, "subagent", "completed", launch.clone())?;
+    let read = home.read(MAIN, None)?;
+    assert!(read.unknown.is_empty());
+    assert_eq!(
+        short(&read),
+        [
+            (Who::AgentBrief, EntryKind::Message, "B1", "Count"),
+            (Who::Agent, EntryKind::Message, "R1", "Three"),
+        ]
+    );
+    home.run("launch", "rolled_back", Some(1))?;
+    assert!(home.read(MAIN, None)?.entries.is_empty());
+    home.run("launch", "completed", Some(1))?;
+    launch["remoteChild"]["threadId"] = Value::Null;
+    home.item(MAIN, 1, "subagent", "completed", launch)?;
+    assert!(home.read(MAIN, None)?.unknown.contains("subagent"));
+    Ok(())
+}
+
+#[test]
 fn a_launch_that_its_thread_does_not_have_is_reported() -> Result<()> {
     let home = Home::new()?;
     home.thread(MAIN, None, json!({}))?;
@@ -497,6 +523,56 @@ fn a_launch_that_its_thread_does_not_have_is_reported() -> Result<()> {
     let brief = json!({ "createdBy": "agent" });
     home.message(DELEGATE, 2, "user", "Count", brief)?;
     assert!(home.read(MAIN, None)?.unknown.is_empty());
+    Ok(())
+}
+
+#[test]
+fn subagent_uses_its_launch_session_and_rejects_ambiguous_attempts() -> Result<()> {
+    let home = Home::new()?;
+    home.thread(MAIN, None, json!({}))?;
+    home.session(MAIN, "claudeAgent", "later", 1)?;
+    home.thread(SUBAGENT, Some(MAIN), json!({}))?;
+    home.item(
+        MAIN,
+        1,
+        "subagent",
+        "completed",
+        json!({
+            "childThreadId": SUBAGENT, "origin": "provider_native", "runId":"launch",
+            "providerThreadId":"pt-later", "nativeItemRef":{"nativeId":"a1"}, "result":null
+        }),
+    )?;
+    let lookup = || -> Result<_> {
+        Ok(claude_launches(&home.db, MAIN, Some(SUBAGENT))?
+            .remove(SUBAGENT)
+            .flatten())
+    };
+    let attempt = |n: &str, run: &str, session: &str| {
+        let data = json!({"providerThreadId":"pt-later","runId":run,"nativeThreadId":session});
+        home.db.execute(
+            "INSERT INTO orchestration_v2_projection_run_attempts VALUES (?1, ?2, 'claudeAgent', ?3)",
+            (n, MAIN, data.to_string()),
+        )
+    };
+    attempt("other", "next", "later")?;
+    assert_eq!(lookup()?, None);
+    attempt("first", "launch", "original")?;
+    assert_eq!(
+        lookup()?,
+        Some(SourceId::new(App::Claude, "agent-a1@original"))
+    );
+    home.db.execute(
+        "UPDATE orchestration_v2_projection_provider_threads SET thread_id = 'copy'",
+        [],
+    )?;
+    assert_eq!(
+        lookup()?,
+        Some(SourceId::new(App::Claude, "agent-a1@original"))
+    );
+    assert!(home.read(MAIN, None)?.unknown.is_empty());
+    attempt("retry", "launch", "other")?;
+    assert!(home.read(MAIN, None)?.unknown.contains("subagent/session"));
+    assert_eq!(lookup()?, None);
     Ok(())
 }
 

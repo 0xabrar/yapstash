@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -18,7 +19,7 @@ use store::{
     Activity, App, ChatKind, Entry, EntryKind, Finished, FinishedHow, SourceId, Tokens, Who,
 };
 
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 /// Whether T3 hides an item, as its `createOrchestrationV2TurnItemVisibility` decides: everything
 /// of a run that was undone, and a queued message whose run never started. What an interrupted run
@@ -90,7 +91,7 @@ static MISSING_VISIBLE_TEXT: LazyLock<String> = LazyLock::new(|| {
     let (item, brief) = (hidden("i"), hidden("c"));
     format!(
         "
-    SELECT DISTINCT type FROM orchestration_v2_projection_turn_items i
+    SELECT DISTINCT type, NULL FROM orchestration_v2_projection_turn_items i
     WHERE thread_id = ?1 AND type IN ('user_message', 'assistant_message')
       AND json_valid(payload_json)
       AND trim(coalesce(json_extract(payload_json, '$.text'), ''), char(9, 10, 13, 32)) <> ''
@@ -99,8 +100,8 @@ static MISSING_VISIBLE_TEXT: LazyLock<String> = LazyLock::new(|| {
         SELECT 1 FROM orchestration_v2_projection_messages m
         WHERE m.message_id = json_extract(i.payload_json, '$.messageId')
           AND json_extract(m.payload_json, '$.text') <> '')
-    UNION
-    SELECT DISTINCT type FROM orchestration_v2_projection_turn_items i
+    UNION ALL
+    SELECT type, payload_json FROM orchestration_v2_projection_turn_items i
     WHERE thread_id = ?1 AND type = 'subagent' AND json_valid(payload_json)
       AND trim(coalesce(json_extract(payload_json, '$.prompt'), ''), char(9, 10, 13, 32)) <> ''
       AND NOT {item}
@@ -395,7 +396,7 @@ fn about(db: &Connection, id: &str) -> Result<About> {
     let parent = thread["lineage"]["parentThreadId"].as_str();
     let mut same_chat = sessions(db, id)?;
     if let (true, Some(parent)) = (same_chat.is_empty(), parent) {
-        same_chat.extend(claude_subagent(db, id, parent)?);
+        same_chat.extend(claude_launches(db, parent, Some(id))?.remove(id).flatten());
     }
     let requests = thread["pullRequests"]
         .as_array()
@@ -471,34 +472,59 @@ fn sessions(db: &Connection, thread: &str) -> Result<Vec<SourceId>> {
     Ok(found)
 }
 
-/// T3 names no session for a subagent that Claude started itself. Claude keeps its log beside
-/// the one of the session it worked for, under the number that the parent's item has.
-fn claude_subagent(db: &Connection, thread: &str, parent: &str) -> Result<Option<SourceId>> {
-    let found = db
-        .prepare_cached(
-            "SELECT json_extract(i.payload_json, '$.nativeItemRef.nativeId'),
-                    json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
-             FROM orchestration_v2_projection_turn_items i
-             JOIN orchestration_v2_projection_provider_threads p USING (provider_thread_id)
-             WHERE i.thread_id = ?1 AND i.type = 'subagent'
-               AND json_extract(i.payload_json, '$.childThreadId') = ?2
-               AND json_extract(i.payload_json, '$.origin') = 'provider_native'
-               AND json_extract(p.payload_json, '$.nativeThreadRef.driver') = 'claudeAgent'",
-        )?
-        .query_row([parent, thread], |r| {
-            Ok((
-                r.get::<_, Option<String>>(0)?,
-                r.get::<_, Option<String>>(1)?,
+/// Claude keeps native subagent logs under the session that launched them.
+/// A provider thread can move or switch sessions after that run.
+fn claude_launches(
+    db: &Connection,
+    parent: &str,
+    child: Option<&str>,
+) -> Result<BTreeMap<String, Option<SourceId>>> {
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT DISTINCT json_extract(i.payload_json, '$.childThreadId'),
+                json_extract(i.payload_json, '$.nativeItemRef.nativeId'),
+                CASE WHEN i.run_id IS NULL THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
+                     ELSE (
+                         SELECT min(a.session) FROM ({T3_ATTEMPTS}) a
+                         WHERE a.thread_id IN (i.thread_id, p.thread_id)
+                           AND json_extract(a.payload_json, '$.runId') = i.run_id
+                           AND json_extract(a.payload_json, '$.providerThreadId') = i.provider_thread_id
+                           AND (a.session IS NOT NULL OR json_extract(a.payload_json, '$.status') = 'completed'
+                                OR json_extract(a.payload_json, '$.startedAt') IS NOT NULL
+                                OR json_extract(a.payload_json, '$.providerTurnId') IS NOT NULL)
+                         HAVING count(*) = count(a.session) AND count(DISTINCT a.session) = 1
+                           AND count(*) = count(CASE WHEN a.driver = 'claudeAgent' THEN 1 END)
+                     ) END
+         FROM orchestration_v2_projection_turn_items i
+         LEFT JOIN orchestration_v2_projection_provider_threads p USING (provider_thread_id)
+         WHERE i.thread_id = ?1 AND i.type = 'subagent'
+           AND (?2 IS NULL OR json_extract(i.payload_json, '$.childThreadId') = ?2)
+           AND json_extract(i.payload_json, '$.origin') = 'provider_native'
+           AND coalesce(json_extract(i.payload_json, '$.nativeItemRef.driver'),
+                        json_extract(i.payload_json, '$.driver'),
+                        json_extract(p.payload_json, '$.nativeThreadRef.driver')) = 'claudeAgent'"
+    ))?;
+    let mut rows = stmt.query((parent, child))?;
+    let mut launches = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+        let agent: Option<String> = row.get(1)?;
+        let session: Option<String> = row.get(2)?;
+        let log = agent.zip(session).and_then(|(agent, session)| {
+            if id.trim().is_empty() || agent.trim().is_empty() || session.trim().is_empty() {
+                return None;
+            }
+            Some(SourceId::new(
+                App::Claude,
+                format!("agent-{agent}@{session}"),
             ))
-        })
-        .optional()?;
-    Ok(match found {
-        Some((Some(agent), Some(session))) => Some(SourceId::new(
-            App::Claude,
-            format!("agent-{agent}@{session}"),
-        )),
-        _ => None,
-    })
+        });
+        // DISTINCT removes identical launches. Any other second match conflicts.
+        launches
+            .entry(id)
+            .and_modify(|value| *value = None)
+            .or_insert(log);
+    }
+    Ok(launches)
 }
 
 struct Thread<'a> {
@@ -746,9 +772,27 @@ impl Thread<'_> {
     }
 
     fn check_messages(&self) -> Result<()> {
+        // An unclaimed log can still be removed with its parent. Hold the
+        // parent even if the child has never been linked to its log.
+        if claude_launches(self.db, self.id, None)?
+            .values()
+            .any(Option::is_none)
+        {
+            self.unknown
+                .borrow_mut()
+                .add(&[&"subagent".into(), &"session".into()]);
+        }
         let mut without = self.db.prepare_cached(&MISSING_VISIBLE_TEXT)?;
-        for kind in without.query_map([self.id], |r| r.get::<_, String>(0))? {
-            self.unknown.borrow_mut().add(&[&kind?.into()]);
+        let mut rows = without.query([self.id])?;
+        while let Some(row) = rows.next()? {
+            if let Some(payload) = row.get::<_, Option<String>>(1)? {
+                if remote_brief(&serde_json::from_str(&payload)?).is_some() {
+                    continue;
+                }
+            }
+            self.unknown
+                .borrow_mut()
+                .add(&[&row.get::<_, String>(0)?.into()]);
         }
         Ok(())
     }
@@ -815,6 +859,7 @@ impl Thread<'_> {
                         said_in.is_none_or(|key| input[key].is_string() || !has_any_text(input))
                     })
             }
+            "subagent" if !data["remoteChild"].is_null() && remote_brief(data).is_none() => false,
             "subagent" => match data.get("result") {
                 Some(result) => result.is_null() || result.is_string(),
                 None => !has_words_besides(data, &["title", "prompt", "progress"]),
@@ -918,6 +963,16 @@ impl Thread<'_> {
                 }
             }
             "subagent" => {
+                if let Some(prompt) = remote_brief(data) {
+                    say(
+                        item.started,
+                        'B',
+                        Who::AgentBrief,
+                        None,
+                        EntryKind::Message,
+                        prompt.to_owned(),
+                    );
+                }
                 let report = data["result"].as_str().and_then(tools::report);
                 let elsewhere = "This agent's report was delivered to ";
                 if let Some(report) = report.filter(|r| !r.starts_with(elsewhere)) {
@@ -1006,6 +1061,20 @@ impl Thread<'_> {
             same_as: vec![],
         };
         (place, entry)
+    }
+}
+
+// A remote delegate has no local child thread. The parent holds its brief.
+fn remote_brief(data: &Value) -> Option<&str> {
+    let remote = &data["remoteChild"];
+    if data["origin"] == "app_owned"
+        && data.get("childThreadId")?.is_null()
+        && !remote["environmentId"].as_str()?.trim().is_empty()
+        && !remote["threadId"].as_str()?.trim().is_empty()
+    {
+        data["prompt"].as_str().filter(|s| !s.trim().is_empty())
+    } else {
+        None
     }
 }
 

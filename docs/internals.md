@@ -47,6 +47,8 @@ A thread can use several provider sessions, for example after you switch provide
 - `orchestration_v2_projection_provider_threads` has the current session, in `nativeThreadRef.nativeId`.
 - `orchestration_v2_projection_run_attempts` has the session that each run attempt used, in `nativeThreadId`. This is how `logtrim` finds the earlier logs.
 
+For a native Claude subagent, `logtrim` looks up the session used by the run that launched it. If the attempts disagree or the session is missing, it keeps the log. Older items without a run ID use the provider thread's session.
+
 If an attempt has no session ID, any log from that provider could belong to it. `logtrim` then keeps every chat that has a log from that provider. If T3 Code didn't record the provider either, `logtrim` keeps every chat that has a log. It continues to save.
 
 `logtrim sync --report` shows which threads caused this. Settling them doesn't help. It ends on the next run after T3 Code records the ID or the thread is gone from T3 Code.
@@ -102,6 +104,8 @@ Besides [the cases that you control](how-it-works.md#what-yapstash-never-deletes
 ### Messages between agents
 
 Agents write to each other with tool calls such as `SendMessage` and `delegate_task`. T3 Code puts the message in the recipient's thread, and `logtrim` saves it there. It doesn't save the tool call in the sender's thread.
+
+When a delegate runs on another machine, T3 Code stores its prompt and returned report in the local parent thread. `logtrim` saves those there. Cleanup affects only this machine. If a local delegate's prompt is missing from its thread, the linked group stays.
 
 These messages are therefore not saved:
 

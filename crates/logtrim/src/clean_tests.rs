@@ -458,6 +458,39 @@ fn a_thread_purged_after_listing_keeps_its_saved_messages() -> Result<()> {
 }
 
 #[test]
+fn conflicting_launch_sessions_keep_an_unclaimed_claude_log() -> Result<()> {
+    let world = World::new()?;
+    world.add_family()?;
+    let provider = format!("main{CLAUDE}");
+    let launch = json!({
+        "origin":"provider_native", "childThreadId":"thread:subagent:worker",
+        "nativeItemRef":{"driver":"claudeAgent","nativeId":"a1"}, "result":null
+    });
+    world.t3.execute(
+        "INSERT INTO orchestration_v2_projection_turn_items VALUES
+         ('launch','main',?1,9,'subagent','completed',?2,?3,'first')",
+        (&provider, date(9), launch.to_string()),
+    )?;
+    for session in [CLAUDE, "different"] {
+        let data = json!({"runId":"first", "providerThreadId":provider, "nativeThreadId":session});
+        world.t3.execute(
+            "INSERT INTO orchestration_v2_projection_run_attempts VALUES (?1,'main','claudeAgent',?2)",
+            (session, data.to_string()),
+        )?;
+    }
+    let all = world.originals()?;
+    let done = world.clean(DUE)?;
+    assert!(done.kept.contains_key(&Keep::Unknown), "{done:?}");
+    assert_eq!(world.originals()?, all);
+    assert!(world
+        .project()
+        .join(CLAUDE)
+        .join("subagents/agent-a1.jsonl")
+        .is_file());
+    Ok(())
+}
+
+#[test]
 fn a_finished_chat_goes_with_all_it_started_and_nothing_else_does() -> Result<()> {
     let world = World::new()?;
     let others = (world.originals()?, world.files()?);
