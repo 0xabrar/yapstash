@@ -25,6 +25,7 @@ impl Family {
 pub enum Keep {
     OpenInT3,
     OutsideT3,
+    ClaudeFork,
     StandaloneHistory,
     Running,
     OpenPullRequest,
@@ -52,6 +53,7 @@ impl fmt::Display for Keep {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Keep::OpenInT3 => "not settled or archived in T3 Code",
+            Keep::ClaudeFork => "unverified Claude fork from T3 Code",
             Keep::OutsideT3 => "outside T3 Code",
             Keep::StandaloneHistory => "shared Codex history includes a chat outside T3 Code",
             Keep::Running => "something is still running",
@@ -298,6 +300,10 @@ impl Apps {
         } else {
             self.forks.insert(child, parent);
         }
+    }
+
+    pub fn unclaimed(&self, log: &SourceId) -> bool {
+        !self.ran_by.contains_key(log) && !self.missing_sessions.contains_key(&log.store)
     }
 
     pub fn owns(&self, thread: &SourceId, log: &SourceId) -> bool {

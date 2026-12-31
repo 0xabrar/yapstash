@@ -67,12 +67,14 @@ If you remember the branch or pull request, try `yapstash search --branch fix/lo
 - has something running, a schedule, or an open pull request
 - is pinned in T3 Code (unless you archive it), snoozed in T3 Code, pinned in Codex, or still open in its app
 - belongs to a T3 Code thread that hasn't been settled or archived
-- has no link to a T3 Code thread
+- has no link to a T3 Code thread, either directly or through a verified parent
 - used a provider that T3 Code [is missing a session ID for](internals.md#how-a-t3-code-thread-keeps-its-earlier-logs), because `logtrim` can't tell which of that provider's logs to protect
 - has words in T3 Code or OpenCode that `logtrim` can't read because [its app changed how it stores chats](internals.md#when-an-app-changes-how-it-stores-chats)
 - fails one of the [checks before deleting](internals.md#checks-before-deleting), for example because the thread has changed since the last save
 
 Run `logtrim sync --report --stays` to see which provider sessions stay and why. To include chats with no provider sessions, run `logtrim sync --report --delete providers-and-t3 --stays`.
+
+Claude Code sometimes copies a T3 session into a separate log. If every record is a [verified copy](internals.md#how-a-log-is-matched-to-its-thread), both logs wait until the original qualifies and the copy has gone unchanged for the full retention period. An **unverified Claude fork from T3 Code** stays on disk. It can contain later work or lack the original log needed to check it.
 
 If a thread stays after its pull request was merged, link the pull request to the thread again. `logtrim` asks T3 Code, not GitHub, whether the pull request is open.
 

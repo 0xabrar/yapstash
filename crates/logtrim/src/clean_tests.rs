@@ -2578,6 +2578,149 @@ fn historical_attempt_goes_with_its_settled_thread() -> Result<()> {
     Ok(())
 }
 
+fn claude_fork_pair(world: &World) -> Result<(PathBuf, PathBuf)> {
+    world.thread("main", None, json!({}))?;
+    world.ran("main", "claudeAgent", "original")?;
+    let original = world.claude_log("original", &[])?;
+    let message = json!({
+        "sessionId": "original", "entrypoint": "t3-code", "type": "user",
+        "uuid": "first", "parentUuid": null, "message": {"content": "Asked in main"},
+        "requestSessionId": "original"
+    });
+    writeln!(File::create(&original)?, "{message}")?;
+    let copy = with(
+        message,
+        json!({
+            "sessionId": "exact", "uuid": "copy",
+            "forkedFrom": {"sessionId": "original", "messageUuid": "first"}
+        }),
+    );
+    let exact = world.claude_log("exact", &[])?;
+    writeln!(File::create(&exact)?, "{copy}")?;
+    File::open(&exact)?.set_modified(SystemTime::UNIX_EPOCH)?;
+    Ok((original, exact))
+}
+
+#[test]
+fn a_claude_fork_reports_a_hold_on_its_parent_before_comparing() -> Result<()> {
+    let world = World::new()?;
+    let (_, copy) = claude_fork_pair(&world)?;
+    let title = json!({"type":"custom-title","customTitle":"My copy"});
+    fs::write(&copy, format!("{title}\n{}", fs::read_to_string(&copy)?))?;
+    world.save()?;
+    let db = Reader::open(&world.db())?;
+    let early = report(&world.home(), &db, DUE - 1, None)?;
+    assert_eq!(early.kept.get(&Keep::Waiting), Some(&2), "{early:?}");
+    let due = report(&world.home(), &db, DUE, None)?;
+    assert_eq!(due.kept.get(&Keep::ClaudeFork), Some(&1), "{due:?}");
+    assert!(copy.exists());
+    Ok(())
+}
+
+#[test]
+fn a_recent_claude_fork_and_its_original_wait_together() -> Result<()> {
+    let world = World::new()?;
+    let (original, copy) = claude_fork_pair(&world)?;
+    let modified =
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_millis((FINISHED + DAY) as u64);
+    File::open(&copy)?.set_modified(modified)?;
+    world.save()?;
+    let config = Config::default();
+    let only = [SourceId::new(App::T3, "main")];
+    let mut db = Writer::open(&world.db())?;
+    let early = DUE + DAY - 1;
+    let preview = report_only(&world.home(), &db, early, None, &only, &config)?;
+    assert_eq!(preview.kept.get(&Keep::Waiting), Some(&2), "{preview:?}");
+    assert!(
+        run_only(&world.home(), &mut db, early, None, &only, &config)?
+            .1
+            .deleted
+            .is_empty()
+    );
+    assert!(original.exists() && copy.exists());
+    let (_, done) = run_only(&world.home(), &mut db, early + 1, None, &only, &config)?;
+    assert!(!original.exists() && !copy.exists(), "{done:?}");
+    assert!(world.originals()?.contains("t3:main"));
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_t3_delete_cannot_strand_a_verified_claude_fork() -> Result<()> {
+    let world = World::new()?;
+    let (original, copy) = claude_fork_pair(&world)?;
+    let stopped = world.clean_with(DUE, broken_delete(&world, App::T3, false))?;
+    assert!(!copy.exists() && original.exists(), "{stopped:?}");
+    assert!(world.originals()?.contains("t3:main"));
+    let retried = world.clean(DUE + DAY)?;
+    assert!(
+        !original.exists() && !world.originals()?.contains("t3:main"),
+        "{retried:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_claude_fork_extended_after_verification_stays() -> Result<()> {
+    let world = World::new()?;
+    let (original, exact) = claude_fork_pair(&world)?;
+    world.record("1", "original", json!({"isArchived": false}))?;
+    let path = exact.clone();
+    let deleters = around(&world, move |step| {
+        if step == "after archive" {
+            append(&path, &claude_lines(&["Later work"])).unwrap();
+        }
+    });
+    let done = world.clean_with(DUE, deleters)?;
+    assert!(done.kept.contains_key(&Keep::News), "{done:?}");
+    assert!(world.originals()?.contains("t3:main"));
+    assert!(original.exists() && fs::read_to_string(exact)?.contains("Later work"));
+    Ok(())
+}
+
+#[test]
+fn only_a_verified_claude_fork_goes_with_its_t3_parent() -> Result<()> {
+    let world = World::new()?;
+    let (original, exact) = claude_fork_pair(&world)?;
+    let copy: Value = serde_json::from_slice(&fs::read(&exact)?)?;
+    let fork = |id: &str| with(copy.clone(), json!({"sessionId": id}));
+    let write = |id: &str, row: Value| -> Result<PathBuf> {
+        let path = world.claude_log(id, &[])?;
+        writeln!(File::create(&path)?, "{row}")?;
+        Ok(path)
+    };
+    let mut edited = fork("edited");
+    edited["message"]["content"] = json!("New question");
+    let edited = write("edited", edited)?;
+    let extended = write("extended", fork("extended"))?;
+    append(&extended, &claude_lines(&["Later work"]))?;
+    let cut = write("cut", fork("cut"))?;
+    append(&cut, "{")?;
+    let side = write("side", fork("side"))?;
+    fs::create_dir(world.project().join("side"))?;
+    fs::write(world.project().join("side/note"), "Unique attachment")?;
+    let standalone = world.claude_log("standalone", &["Asked in main"])?;
+    world.save()?;
+    assert!(world.clean(DUE - 1)?.deleted.is_empty());
+    let db = Reader::open(&world.db())?;
+    let only = [SourceId::new(App::Claude, "exact")];
+    let limited = report_only(&world.home(), &db, DUE, None, &only, &Config::default())?;
+    assert!(limited.deleted.is_empty(), "{limited:?}");
+    let only = [SourceId::new(App::Claude, "standalone")];
+    let direct = report_only(&world.home(), &db, DUE, None, &only, &Config::default())?;
+    assert_eq!(direct.kept[&Keep::OutsideT3], 1);
+    let preview = report(&world.home(), &db, DUE, None)?;
+    assert_eq!(preview.kept[&Keep::ClaudeFork], 4);
+    assert_eq!(preview.deleted[0].sessions, 2, "{preview:?}");
+    assert!(exact.exists() && original.exists());
+    let done = world.clean(DUE)?;
+    assert!(done.failed.is_empty(), "{done:?}");
+    assert!(!exact.exists() && !original.exists(), "{done:?}");
+    for kept in [edited, extended, cut, side, standalone] {
+        assert!(kept.exists(), "{kept:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_compacted_thread_goes_with_every_session_named_by_t3() -> Result<()> {
     let compaction = |title: &str| {

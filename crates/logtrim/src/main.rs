@@ -1,3 +1,4 @@
+mod claude_fork;
 mod clean;
 mod compact;
 mod config;

@@ -1,7 +1,8 @@
 use crate::{
+    claude_fork,
     config::{Config, DeleteMode},
     delete::{self, Deleter, There},
-    finished::{codex_state, Apps, Family, Keep},
+    finished::{codex_state, session, Apps, Family, Keep},
     save::{self, Part, Saved, UnreadableKinds},
     selection::Selection,
 };
@@ -86,8 +87,7 @@ pub fn report_only(
     done.failed.extend(clean.selection.failed.iter().cloned());
     done.notes.extend(clean.selection.notes.iter().cloned());
     let mut families = families(db, &mut done)?;
-    chosen(&mut families, only, config.delete);
-    clean.apps.side_finishes(db, &mut families)?;
+    clean.select(db, &mut families, only)?;
     if at_most.is_some() {
         clean.largest_first(&mut families);
     }
@@ -170,7 +170,7 @@ fn run_with(
         ..Cleaned::default()
     };
     let mut families = families(db, &mut done)?;
-    chosen(&mut families, only, config.delete);
+    clean.select(db, &mut families, only)?;
     clean.save_side_finishes(db, &mut families)?;
     if only.is_empty() {
         clean.reviews(home, &mut done, |codex, id| codex.delete(id));
@@ -357,8 +357,15 @@ struct LogFile {
     device: u64,
     inode: u64,
     modified: SystemTime,
+    claude_changed: Option<(i64, i64)>,
     size: u64,
     path: PathBuf,
+}
+
+struct ClaudeFork {
+    parent: SourceId,
+    copy: LogFile,
+    original: LogFile,
 }
 
 enum Deletion {
@@ -423,6 +430,8 @@ struct Clean<'a> {
     deleters: Vec<Box<dyn Deleter>>,
     apps: Apps,
     there: There,
+    forks: HashMap<SourceId, ClaudeFork>,
+    fork_holds: HashMap<i64, Keep>,
     planned_families: usize,
     now: i64,
     read_up_to_at_start: HashMap<SourceId, String>,
@@ -473,6 +482,8 @@ impl<'a> Clean<'a> {
             unsaved: HashMap::new(),
             unknown: UnreadableKinds::default(),
             there,
+            forks: HashMap::new(),
+            fork_holds: HashMap::new(),
             planned_families: 0,
             stores,
             deleters,
@@ -495,6 +506,147 @@ impl<'a> Clean<'a> {
             .with_context(|| format!("the chats of {app} can't be deleted"))
     }
 
+    fn select(&mut self, db: &Reader, families: &mut Vec<Family>, only: &[SourceId]) -> Result<()> {
+        if !only.is_empty() {
+            families.retain(|f| {
+                f.sources.iter().any(|s| only.contains(&s.id))
+                    || (f.chats.len() == 1 && f.chats[0].details.app == App::Claude)
+            });
+        }
+        self.apps.side_finishes(db, families)?;
+        let mut parents = HashMap::new();
+        for (index, family) in families.iter().enumerate() {
+            for source in &family.sources {
+                if source.id.store == App::Claude
+                    && !source.id.id.contains('@')
+                    && family
+                        .sources_of(source.chat)
+                        .any(|s| s.id.store == App::T3 && self.apps.owns(&s.id, &source.id))
+                {
+                    parents.insert(source.id.clone(), index);
+                }
+            }
+        }
+
+        let mut attached = Vec::new();
+        for family in families.iter() {
+            let root = &family.chats[0];
+            if root.details.app != App::Claude
+                || root.details.started_by.is_some()
+                || root.details.kind != store::ChatKind::Main
+                || self.excluded(family)
+            {
+                continue;
+            }
+            let Some(source) = family
+                .sources_of(root.id)
+                .find(|s| s.id.store == App::Claude && !s.id.id.contains('@'))
+            else {
+                continue;
+            };
+            let id = &source.id;
+            let Some(found) = self.there.get(id) else {
+                continue;
+            };
+            if !self.apps.unclaimed(id)
+                || !Path::new(&found.location)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            {
+                continue;
+            }
+            let Some(parent) = claude_fork::parent(Path::new(&found.location), &id.id) else {
+                continue;
+            };
+            self.fork_holds.insert(root.id, Keep::ClaudeFork);
+            if self.apps.open_in_app(id) {
+                self.fork_holds.insert(root.id, Keep::OpenInApp);
+                continue;
+            }
+            let parent = SourceId::new(App::Claude, parent);
+            let Some(&target) = parents.get(&parent) else {
+                continue;
+            };
+            let owner = &families[target];
+            if family.chats.len() != 1
+                || family.sources.len() != 1
+                || self.apps.archived(id).is_some()
+                || db.sources_of(root.id)?.len() != 1
+            {
+                continue;
+            }
+            if let Err(hold) = self.activity(owner) {
+                self.fork_holds.insert(root.id, hold);
+                continue;
+            }
+            let Some(fork) = self.prove_fork(id, parent) else {
+                continue;
+            };
+            self.forks.insert(id.clone(), fork);
+            attached.push((target, root.clone(), source.clone()));
+        }
+        for (target, root, source) in attached {
+            families[target].chats.push(root);
+            families[target].sources.push(source);
+        }
+        families.retain(|f| {
+            !f.sources
+                .iter()
+                .any(|s| s.chat == f.chats[0].id && self.forks.contains_key(&s.id))
+        });
+        chosen(families, only, self.config.delete);
+        Ok(())
+    }
+
+    fn prove_fork(&self, id: &SourceId, parent: SourceId) -> Option<ClaudeFork> {
+        let plain = |id: &SourceId| {
+            let [file]: [LogFile; 1] = self.log_files(id).ok()?.try_into().ok()?;
+            let found = self.there.get(id)?;
+            (file.path.extension()? == "jsonl"
+                && file.path == Path::new(&found.location)
+                && !self.selection.excludes_claude(found))
+            .then_some(file)
+        };
+        let copy = plain(id)?;
+        let original = plain(&parent)?;
+        let fork = ClaudeFork {
+            parent,
+            copy,
+            original,
+        };
+        if !delete::no_claude_side_folder(&fork.copy.path, &id.id).ok()?
+            || !claude_fork::verified(
+                &fork.copy.path,
+                &id.id,
+                &fork.original.path,
+                &fork.parent.id,
+            )
+        {
+            return None;
+        }
+        self.fork_unchanged(id, &fork).ok()?.then_some(fork)
+    }
+
+    fn fork_unchanged(&self, id: &SourceId, fork: &ClaudeFork) -> Result<bool> {
+        let (logs, duplicates) = self.store(App::Claude)?.list_with_copies()?;
+        if duplicates
+            .iter()
+            .any(|f| f.id == *id || f.id == fork.parent)
+            || logs
+                .iter()
+                .any(|f| f.id != *id && session(&f.id.id) == id.id)
+            || !self.apps.unclaimed(id)
+            || self.apps.archived(id).is_some()
+            || !delete::no_claude_side_folder(&fork.copy.path, &id.id)?
+        {
+            return Ok(false);
+        }
+        Ok(
+            self.log_files(&fork.parent)? == std::slice::from_ref(&fork.original)
+                && self.log_files(id)? == std::slice::from_ref(&fork.copy),
+        )
+    }
+
     fn excluded(&self, family: &Family) -> bool {
         family
             .sources
@@ -510,9 +662,28 @@ impl<'a> Clean<'a> {
         if self.excluded(family) {
             return Err(Keep::Excluded);
         }
-        let at = self.apps.finished(family)?;
+        let at = match self.apps.finished(family) {
+            Err(Keep::OutsideT3) => {
+                return Err(self
+                    .fork_holds
+                    .get(&family.chats[0].id)
+                    .copied()
+                    .unwrap_or(Keep::OutsideT3));
+            }
+            result => result?,
+        };
         let wait = i64::from(self.config.cleanup.retention_seconds.get()) * MILLIS_PER_SECOND;
-        if at.saturating_add(wait) > self.now {
+        let cutoff = u64::try_from(self.now.saturating_sub(wait))
+            .ok()
+            .and_then(|ms| {
+                SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms))
+            });
+        let recent_copy = family
+            .sources
+            .iter()
+            .filter_map(|s| self.forks.get(&s.id))
+            .any(|fork| Some(fork.copy.modified) > cutoff);
+        if at.saturating_add(wait) > self.now || recent_copy {
             return Err(Keep::Waiting);
         }
         if family.sources.iter().any(|s| self.apps.open_in_app(&s.id)) {
@@ -584,7 +755,10 @@ impl<'a> Clean<'a> {
             };
             if live {
                 live_owners.insert(chat.id);
-            } else if chat.details.app != App::T3 && sources.iter().any(|s| s.checked_at.is_none())
+            } else if chat.details.app != App::T3
+                && sources
+                    .iter()
+                    .any(|s| s.checked_at.is_none() && !self.forks.contains_key(&s.id))
             {
                 return Err(Keep::UnclearLog);
             }
@@ -649,7 +823,14 @@ impl<'a> Clean<'a> {
                     {
                         return Ok(Some((Keep::Excluded, format!("{id} changed project"))));
                     }
-                    if chat.details.app != App::T3 {
+                    if let Some(fork) = self.forks.get(id) {
+                        if metadata.about.started_by.is_some() || file != &fork.copy {
+                            return Ok(Some((
+                                Keep::News,
+                                format!("{id} changed after verification"),
+                            )));
+                        }
+                    } else if chat.details.app != App::T3 {
                         let parent = match metadata.about.started_by {
                             Some(parent) => db.source(&parent)?.map(|s| s.chat),
                             None => None,
@@ -801,6 +982,8 @@ impl<'a> Clean<'a> {
                 device: meta.dev(),
                 inode: meta.ino(),
                 modified: meta.modified()?,
+                claude_changed: (id.store == App::Claude)
+                    .then(|| (meta.ctime(), meta.ctime_nsec())),
                 size: meta.len(),
                 path,
             });
@@ -883,7 +1066,6 @@ impl<'a> Clean<'a> {
     }
 
     fn save_side_finishes(&mut self, db: &mut Writer, families: &mut [Family]) -> Result<()> {
-        self.apps.side_finishes(db, families)?;
         for family in families {
             if self.excluded(family) {
                 continue;
@@ -1173,6 +1355,20 @@ impl<'a> Clean<'a> {
                 Keep::Unreadable
             })?);
         }
+        for id in &order {
+            if let Some(fork) = self.forks.get(id) {
+                let same = |id: &SourceId, file: &LogFile| matches!(read.get(id), Some(Checked::Logs(files)) if files.as_slice() == std::slice::from_ref(file));
+                let direct = read.values().any(|checked| {
+                    matches!(checked, Checked::Thread(_, _, _, logs) if logs.contains(&fork.parent))
+                });
+                if !direct || !same(id, &fork.copy) || !same(&fork.parent, &fork.original) {
+                    return Err(Keep::News);
+                }
+            }
+        }
+        if !self.forks.is_empty() {
+            order.sort_by_key(|id| !self.forks.contains_key(id));
+        }
         let archive = order
             .iter()
             .filter(|id| self.needs_archive(id))
@@ -1195,6 +1391,16 @@ impl<'a> Clean<'a> {
         plan: &Plan,
         mut fail: impl FnMut(anyhow::Error) -> Keep,
     ) -> Result<(), Keep> {
+        if plan.order.iter().any(|id| self.forks.contains_key(id)) {
+            self.apps.refresh().map_err(&mut fail)?;
+            for id in &plan.order {
+                if let Some(fork) = self.forks.get(id) {
+                    if !self.fork_unchanged(id, fork).map_err(&mut fail)? {
+                        return Err(Keep::News);
+                    }
+                }
+            }
+        }
         for family in &group.families {
             self.apps.recheck(family).map_err(&mut fail)?;
             self.eligible(family, group, &mut fail)?;
@@ -1345,14 +1551,37 @@ impl<'a> Clean<'a> {
                 return Ok(Deletion::HasNews);
             }
         }
-        if self.config.delete == DeleteMode::Providers {
+        if self.config.delete == DeleteMode::Providers || self.forks.contains_key(id) {
             for (thread, checked) in read.iter().filter(|(id, _)| id.store == App::T3) {
                 if !self.is_unchanged(db, thread, checked)? {
                     return Ok(Deletion::HasNews);
                 }
             }
         }
-        let result = self.deleter(id.store)?.delete(&id.id);
+        let result = if let Some(fork) = self.forks.get(id) {
+            self.apps.refresh()?;
+            if takes.as_slice() != std::slice::from_ref(id)
+                || self.apps.open_in_app(id)
+                || self.apps.open_in_app(&fork.parent)
+                || !self.fork_unchanged(id, fork)?
+            {
+                return Ok(Deletion::HasNews);
+            }
+            std::fs::remove_file(&fork.copy.path).map_err(anyhow::Error::from)
+        } else {
+            if id.store == App::Claude {
+                for (copy, fork) in &self.forks {
+                    if session(&id.id) == fork.parent.id
+                        && (self.there.contains_key(copy)
+                            || !self.log_files(copy)?.is_empty()
+                            || !delete::no_claude_side_folder(&fork.copy.path, &copy.id)?)
+                    {
+                        return Ok(Deletion::HasNews);
+                    }
+                }
+            }
+            self.deleter(id.store)?.delete(&id.id)
+        };
         let listed = self.store(id.store)?.list()?;
         let still_there: HashSet<SourceId> = listed.into_iter().map(|f| f.id).collect();
         // An app can take more with it than it was asked to. Codex deletes the chats that a chat

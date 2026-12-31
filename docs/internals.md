@@ -18,11 +18,11 @@ An **original** is a thread in T3 Code, a log from Claude Code or Codex, or a se
 | App | What `logtrim` reads |
 |---|---|
 | T3 Code | The messages that are new or changed since the last run, and the thread's title, branch, and pull request links |
-| Claude Code | The file path, which contains the session ID. For a subagent, also the metadata file that names its parent. |
+| Claude Code | The session ID in the file path, the parent in a subagent's metadata, and copied records when checking a fork |
 | Codex | The file name, the first record, and Codex's own database |
 | OpenCode | The messages, only to check that they haven't changed since the last run |
 
-`logtrim` doesn't read the messages in Claude Code and Codex logs, so a damaged line there doesn't stop a deletion. **Any text that exists only in a log is lost.**
+For logs that T3 Code names directly, `logtrim` checks session ownership without comparing messages. A damaged line in a Claude Code or Codex log doesn't stop that deletion. **Any text that exists only in a deleted log is lost.**
 
 Claude Code writes `/work/app/ios` and `/work/app-ios` as the same folder name, `-work-app-ios`. If you exclude `/work/app`, `logtrim` looks for the working directory in the first 64 KiB of the log to tell them apart. If it can't, it doesn't save or delete that chat.
 
@@ -38,7 +38,9 @@ T3 Code records the ID of each provider session that a thread uses. `logtrim` lo
 
 A subagent has its own log, and T3 Code may not record its ID. `logtrim` then follows the link to the parent. For Claude Code, the parent's session ID is in the path of the subagent's log. For Codex, the parent is in the log's first record or in the `thread_spawn_edges` table of Codex's database.
 
-`logtrim` never matches a log by its text. A log that no thread claims stays on disk.
+Claude Code can also copy a session into a new log that T3 Code doesn't list. For a fork marked `t3-code`, `logtrim` uses each record's `forkedFrom` session and message IDs to find the original in a log T3 Code owns. It compares the records in order, allowing Claude to change session and message references. Matching text alone never establishes ownership.
+
+Only a complete, verified copy can go with its parent. Both files must be unique, uncompressed and in the same project. A missing parent, extra message, incomplete record, custom title, side folder or Claude app record keeps the fork on disk. The check runs again on each cleanup. No link is saved in the archive.
 
 ### How a T3 Code thread keeps its earlier logs
 
@@ -79,7 +81,7 @@ A chat is finished when its T3 Code thread is settled or archived. The [30-day w
 | The thread is a fork or a delegate | Waits until it is settled or archived itself |
 | The thread is gone from T3 Code | Uses the last saved finish date, unless T3 Code's deletion record shows that the thread was open again |
 
-A chat that never had a T3 Code thread never counts as finished.
+A standalone chat never counts as finished. A verified Claude log copy belongs to the original thread for cleanup. Both wait until the retention period has passed since the thread finished and since the copy was last modified.
 
 ## Checks before deleting
 
@@ -131,8 +133,9 @@ Both cleanup modes save first. Then `logtrim` follows these steps for each threa
 1. It archives the Claude Code and Codex chats in their own apps, unless [you turned that off](configuration.md#turn-off-other-cleanup).
 2. It repeats the checks, and makes sure that no log file has changed since the first check.
 3. It records the check time in `sources` only for originals selected for deletion.
-4. Only with `--delete providers-and-t3`, it asks T3 Code to delete the thread.
-5. It deletes the logs.
+4. It removes verified Claude copies while the original log and its T3 Code thread are still available to check.
+5. Only with `--delete providers-and-t3`, it asks T3 Code to delete the thread.
+6. It deletes the remaining logs.
 
 With `--delete providers`, the T3 Code thread stays live in the archive. Once the provider sessions are gone, the group no longer counts toward `--at-most` in this mode. A later combined cleanup can still delete the thread if it passes the checks again.
 

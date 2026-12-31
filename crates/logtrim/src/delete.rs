@@ -678,6 +678,25 @@ impl Deleter for Codex {
     }
 }
 
+pub fn no_claude_side_folder(log: &Path, id: &str) -> Result<bool> {
+    let projects = log
+        .ancestors()
+        .nth(2)
+        .context("missing Claude projects folder")?;
+    for entry in fs::read_dir(projects)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        match entry.path().join(id).symlink_metadata() {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(true)
+}
+
 struct Claude {
     home: PathBuf,
     record_sizes: OnceCell<HashMap<String, u64>>,
